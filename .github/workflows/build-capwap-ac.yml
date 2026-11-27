@@ -1,1 +1,140 @@
+name: build-capwap-ac
 
+# 触发：仓库 Actions → build-capwap-ac → Run workflow
+on:
+  workflow_dispatch:
+    inputs:
+      rfc_enum:
+        description: '1=RFC枚举(Echo=15) 0=上游枚举(Echo=13) both=两个都编'
+        required: true
+        default: 'both'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        rfc: [0, 1]
+    steps:
+      - name: 选择本次要编的版本
+        id: gate
+        run: |
+          want='${{ github.event.inputs.rfc_enum }}'
+          rfc='${{ matrix.rfc }}'
+          if [ "$want" = "both" ] || [ "$want" = "$rfc" ]; then
+            echo "run=yes" >> $GITHUB_OUTPUT
+          else
+            echo "run=no" >> $GITHUB_OUTPUT
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'yes'
+
+      - name: 安装依赖
+        if: steps.gate.outputs.run == 'yes'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential zstd unzip wget python3
+
+      - name: 下载 ImmortalWrt SDK (ramips/mt76x8)
+        if: steps.gate.outputs.run == 'yes'
+        run: |
+          set -e
+          URL=https://downloads.immortalwrt.org/releases/25.12.2/targets/ramips/mt76x8/immortalwrt-sdk-25.12.2-ramips-mt76x8_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+          wget -q --tries=3 --timeout=120 "$URL" -O /tmp/sdk.tar.zst
+          mkdir -p /opt/sdk && tar --zstd -xf /tmp/sdk.tar.zst -C /opt/sdk --strip-components=1
+          ls /opt/sdk | head
+
+      - name: 为板子编译 OpenSSL（拿到头文件与 libssl.so）
+        if: steps.gate.outputs.run == 'yes'
+        run: |
+          set -e
+          export STAGING_DIR=/opt/sdk/staging_dir
+          export PATH=$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH
+          cd /opt/sdk
+          make defconfig >/dev/null 2>&1
+          make package/libs/openssl/compile V=s -j$(nproc)
+          SYSROOT=$STAGING_DIR/target-mipsel_24kc_musl
+          echo "SYSROOT=$SYSROOT" >> $GITHUB_ENV
+          echo "--- 检查产物 ---"
+          ls -l $SYSROOT/usr/lib/libssl.so* $SYSROOT/usr/lib/libcrypto.so*
+          ls -d $SYSROOT/usr/include/openssl
+
+      - name: 解压源码
+        if: steps.gate.outputs.run == 'yes'
+        run: |
+          set -e
+          unzip -q openCAPWAP-master-source.zip
+          ls -d openCAPWAP-master
+          ls openCAPWAP-master | head -20
+
+      - name: 应用枚举补丁（Echo 编号）
+        if: steps.gate.outputs.run == 'yes'
+        run: |
+          set -e
+          cd openCAPWAP-master
+          python3 - <<'PY'
+          import re, io
+          rfc = "${{ matrix.rfc }}" == "1"
+          p = "CWProtocol.h"
+          s = io.open(p, encoding="utf-8", errors="surrogateescape").read()
+          MAP = {
+            "CONFIGURE_REQUEST": 7, "CONFIGURE_RESPONSE": 8,
+            "CONFIGURE_UPDATE_REQUEST": 9, "CONFIGURE_UPDATE_RESPONSE": 10,
+            "WTP_EVENT_REQUEST": 11, "WTP_EVENT_RESPONSE": 12,
+            "CHANGE_STATE_EVENT_REQUEST": 13, "CHANGE_STATE_EVENT_RESPONSE": 14,
+            "ECHO_REQUEST": 15, "ECHO_RESPONSE": 16,
+            "IMAGE_DATA_REQUEST": 5, "IMAGE_DATA_RESPONSE": 6,
+            "RESET_REQUEST": 18, "RESET_RESPONSE": 19,
+            "PRIMARY_DISCOVERY_REQUEST": 20, "PRIMARY_DISCOVERY_RESPONSE": 21,
+            "DATA_TRANSFER_REQUEST": 22, "DATA_TRANSFER_RESPONSE": 23,
+            "CLEAR_CONFIGURATION_REQUEST": 24, "CLEAR_CONFIGURATION_RESPONSE": 25,
+            "STATION_CONFIGURATION_REQUEST": 28, "STATION_CONFIGURATION_RESPONSE": 29,
+            "WLAN_CONFIGURATION_REQUEST": 26, "WLAN_CONFIGURATION_RESPONSE": 27,
+          }
+          if rfc:
+              for k, v in MAP.items():
+                  s = re.sub(r'(#define\s+CW_MSG_TYPE_VALUE_' + k + r'\s+)\d+', r'\g<1>' + str(v), s)
+              io.open(p, "w", encoding="utf-8", errors="surrogateescape").write(s)
+              print("已改为 RFC 5415 编号")
+          else:
+              print("保留上游原生编号")
+          for key in ("ECHO_REQUEST", "IMAGE_DATA_REQUEST", "CONFIGURE_REQUEST"):
+              m = re.search(r'#define\s+CW_MSG_TYPE_VALUE_' + key + r'\s+(\d+)', s)
+              print("  %-24s = %s" % (key, m.group(1) if m else "?"))
+          PY
+
+      - name: 编译 AC（完整版，开启 DTLS，动态链接 OpenSSL）
+        if: steps.gate.outputs.run == 'yes'
+        run: |
+          set -e
+          export STAGING_DIR=/opt/sdk/staging_dir
+          export PATH=$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH
+          CROSS=mipsel-openwrt-linux-musl-
+          cd openCAPWAP-master
+
+          # 关键：命令行传入的 CFLAGS/LDFLAGS 会完全覆盖 Makefile 里的赋值，
+          # 因此默认的 -DCW_NO_DTLS 和 -DCW_DEBUGGING 被丢弃 → DTLS 打开、调试关闭
+          make AC \
+            CC=${CROSS}gcc \
+            CFLAGS="-Os -ffunction-sections -fdata-sections -DLOCALUDP \
+                    -DOPENSSL_NO_KRB5 -I. -I./HostapdHeaders \
+                    -I./HostapdHeaders/utils -I./HostapdHeaders/common \
+                    -I$SYSROOT/usr/include" \
+            LDFLAGS="-Wl,--gc-sections -L$SYSROOT/usr/lib \
+                     -lssl -lcrypto -lpthread -ldl"
+
+          ${CROSS}strip --strip-unneeded AC -o capwap-ac
+          echo "--- 产物 ---"
+          ls -l AC capwap-ac
+          file capwap-ac
+          ${CROSS}readelf -d capwap-ac | grep NEEDED || true
+          ${CROSS}readelf -h capwap-ac | grep -E 'Class|Machine|Data'
+
+      - name: 上传产物
+        if: steps.gate.outputs.run == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: capwap-ac-rfc${{ matrix.rfc }}
+          path: openCAPWAP-master/capwap-ac
+          if-no-files-found: error
