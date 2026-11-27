@@ -13,7 +13,7 @@ jobs:
       - name: deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential zstd unzip wget python3
+          sudo apt-get install -y build-essential zstd unzip wget python3 perl
 
       - name: sdk
         run: |
@@ -23,19 +23,28 @@ jobs:
           mkdir -p /opt/sdk
           tar --zstd -xf /tmp/sdk.tar.zst -C /opt/sdk --strip-components=1
           ls /opt/sdk | head
+          ls /opt/sdk/staging_dir
 
       - name: openssl
         run: |
           set -e
           export STAGING_DIR=/opt/sdk/staging_dir
           export PATH=$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH
-          cd /opt/sdk
-          make defconfig >/dev/null 2>&1
-          make package/libs/openssl/compile V=s -j$(nproc)
-          SYSROOT=$STAGING_DIR/target-mipsel_24kc_musl
-          echo "SYSROOT=$SYSROOT" >> $GITHUB_ENV
-          ls -l $SYSROOT/usr/lib/libssl.so* $SYSROOT/usr/lib/libcrypto.so*
-          ls -d $SYSROOT/usr/include/openssl
+          which mipsel-openwrt-linux-musl-gcc
+          cd /tmp
+          wget -q --tries=3 --timeout=300 https://www.openssl.org/source/openssl-3.5.7.tar.gz
+          tar xf openssl-3.5.7.tar.gz
+          cd openssl-3.5.7
+          ./Configure linux-mips32 -DL_ENDIAN \
+            --cross-compile-prefix=mipsel-openwrt-linux-musl- \
+            --prefix=/opt/ossl --openssldir=/opt/ossl/ssl \
+            shared no-tests no-apps no-docs
+          make -j$(nproc) build_libs
+          make install_dev
+          echo "--- 产物 ---"
+          ls -l /opt/ossl/lib/libssl.so* /opt/ossl/lib/libcrypto.so*
+          ls -d /opt/ossl/include/openssl
+          mipsel-openwrt-linux-musl-readelf -h /opt/ossl/lib/libssl.so.3 | grep -E "Class|Machine|Data"
 
       - name: unpack
         run: |
@@ -49,16 +58,16 @@ jobs:
           export STAGING_DIR=/opt/sdk/staging_dir
           export PATH=$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH
           CROSS=mipsel-openwrt-linux-musl-
-          cp -r openCAPWAP-master work0
+          rm -rf work0 && cp -r openCAPWAP-master work0
           cd work0
           make AC \
             CC=${CROSS}gcc \
-            CFLAGS="-Os -ffunction-sections -fdata-sections -DLOCALUDP -DOPENSSL_NO_KRB5 -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common -I$SYSROOT/usr/include" \
-            LDFLAGS="-Wl,--gc-sections -L$SYSROOT/usr/lib -lssl -lcrypto -lpthread -ldl"
+            CFLAGS="-Os -ffunction-sections -fdata-sections -DLOCALUDP -DOPENSSL_NO_KRB5 -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common -I/opt/ossl/include" \
+            LDFLAGS="-Wl,--gc-sections -L/opt/ossl/lib -lssl -lcrypto -lpthread -ldl"
           ${CROSS}strip --strip-unneeded AC -o capwap-ac-rfc0
           ls -l capwap-ac-rfc0
-          file capwap-ac-rfc0
           ${CROSS}readelf -d capwap-ac-rfc0 | grep NEEDED || true
+          ${CROSS}readelf -h capwap-ac-rfc0 | grep -E "Class|Machine|Data"
 
       - name: build-rfc1
         run: |
@@ -66,10 +75,10 @@ jobs:
           export STAGING_DIR=/opt/sdk/staging_dir
           export PATH=$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH
           CROSS=mipsel-openwrt-linux-musl-
-          cp -r openCAPWAP-master work1
+          rm -rf work1 && cp -r openCAPWAP-master work1
           cd work1
-          RFC=1 python3 - <<'PY'
-          import os, re, io
+          python3 - <<'PY'
+          import re, io
           p = "CWProtocol.h"
           s = io.open(p, encoding="utf-8", errors="surrogateescape").read()
           MAP = {
@@ -95,11 +104,10 @@ jobs:
           PY
           make AC \
             CC=${CROSS}gcc \
-            CFLAGS="-Os -ffunction-sections -fdata-sections -DLOCALUDP -DOPENSSL_NO_KRB5 -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common -I$SYSROOT/usr/include" \
-            LDFLAGS="-Wl,--gc-sections -L$SYSROOT/usr/lib -lssl -lcrypto -lpthread -ldl"
+            CFLAGS="-Os -ffunction-sections -fdata-sections -DLOCALUDP -DOPENSSL_NO_KRB5 -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common -I/opt/ossl/include" \
+            LDFLAGS="-Wl,--gc-sections -L/opt/ossl/lib -lssl -lcrypto -lpthread -ldl"
           ${CROSS}strip --strip-unneeded AC -o capwap-ac-rfc1
           ls -l capwap-ac-rfc1
-          file capwap-ac-rfc1
           ${CROSS}readelf -d capwap-ac-rfc1 | grep NEEDED || true
 
       - name: upload-rfc0
