@@ -88,9 +88,12 @@ jobs:
           #ifndef CAPWAP_COMPAT_NETLINK_GENL_GENL_H
           #define CAPWAP_COMPAT_NETLINK_GENL_GENL_H
 
-          /* Empty stand-in for libnl-3 header: the AC build unit never calls libnl
-           * (verified: 0 hits for nl_socket_*/genl_*/nla_*/nlmsg_* in all AC objects);
-           * IEEEBinding.h only mentions opaque struct nl_* pointers. */
+          /* Empty stand-in for a libnl-3 header.
+           *
+           * The AC build unit never calls libnl: no nl_socket, genl, nla or nlmsg
+           * functions are referenced from any AC object, and IEEEBinding.h only
+           * mentions opaque struct nl_ pointers, which need no definition.
+           */
           struct nl_msg;
           struct nlattr;
           struct nl_sock;
@@ -104,9 +107,12 @@ jobs:
           #ifndef CAPWAP_COMPAT_NETLINK_GENL_FAMILY_H
           #define CAPWAP_COMPAT_NETLINK_GENL_FAMILY_H
 
-          /* Empty stand-in for libnl-3 header: the AC build unit never calls libnl
-           * (verified: 0 hits for nl_socket_*/genl_*/nla_*/nlmsg_* in all AC objects);
-           * IEEEBinding.h only mentions opaque struct nl_* pointers. */
+          /* Empty stand-in for a libnl-3 header.
+           *
+           * The AC build unit never calls libnl: no nl_socket, genl, nla or nlmsg
+           * functions are referenced from any AC object, and IEEEBinding.h only
+           * mentions opaque struct nl_ pointers, which need no definition.
+           */
           struct nl_msg;
           struct nlattr;
           struct nl_sock;
@@ -120,9 +126,12 @@ jobs:
           #ifndef CAPWAP_COMPAT_NETLINK_GENL_CTRL_H
           #define CAPWAP_COMPAT_NETLINK_GENL_CTRL_H
 
-          /* Empty stand-in for libnl-3 header: the AC build unit never calls libnl
-           * (verified: 0 hits for nl_socket_*/genl_*/nla_*/nlmsg_* in all AC objects);
-           * IEEEBinding.h only mentions opaque struct nl_* pointers. */
+          /* Empty stand-in for a libnl-3 header.
+           *
+           * The AC build unit never calls libnl: no nl_socket, genl, nla or nlmsg
+           * functions are referenced from any AC object, and IEEEBinding.h only
+           * mentions opaque struct nl_ pointers, which need no definition.
+           */
           struct nl_msg;
           struct nlattr;
           struct nl_sock;
@@ -136,9 +145,12 @@ jobs:
           #ifndef CAPWAP_COMPAT_NETLINK_MSG_H
           #define CAPWAP_COMPAT_NETLINK_MSG_H
 
-          /* Empty stand-in for libnl-3 header: the AC build unit never calls libnl
-           * (verified: 0 hits for nl_socket_*/genl_*/nla_*/nlmsg_* in all AC objects);
-           * IEEEBinding.h only mentions opaque struct nl_* pointers. */
+          /* Empty stand-in for a libnl-3 header.
+           *
+           * The AC build unit never calls libnl: no nl_socket, genl, nla or nlmsg
+           * functions are referenced from any AC object, and IEEEBinding.h only
+           * mentions opaque struct nl_ pointers, which need no definition.
+           */
           struct nl_msg;
           struct nlattr;
           struct nl_sock;
@@ -152,9 +164,12 @@ jobs:
           #ifndef CAPWAP_COMPAT_NETLINK_ATTR_H
           #define CAPWAP_COMPAT_NETLINK_ATTR_H
 
-          /* Empty stand-in for libnl-3 header: the AC build unit never calls libnl
-           * (verified: 0 hits for nl_socket_*/genl_*/nla_*/nlmsg_* in all AC objects);
-           * IEEEBinding.h only mentions opaque struct nl_* pointers. */
+          /* Empty stand-in for a libnl-3 header.
+           *
+           * The AC build unit never calls libnl: no nl_socket, genl, nla or nlmsg
+           * functions are referenced from any AC object, and IEEEBinding.h only
+           * mentions opaque struct nl_ pointers, which need no definition.
+           */
           struct nl_msg;
           struct nlattr;
           struct nl_sock;
