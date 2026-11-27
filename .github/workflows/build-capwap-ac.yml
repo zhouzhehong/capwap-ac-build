@@ -1,52 +1,30 @@
-name: build-capwap-ac
+name: capwap-build
 
-on:
+"on":
   workflow_dispatch:
-    inputs:
-      rfc_enum:
-        description: "1=RFC enum (Echo=15), 0=upstream enum (Echo=13), both=build both"
-        required: true
-        default: "both"
 
 jobs:
   build:
     runs-on: ubuntu-22.04
-    strategy:
-      matrix:
-        rfc: [0, 1]
     steps:
-      - name: gate
-        id: gate
-        run: |
-          want='${{ github.event.inputs.rfc_enum }}'
-          rfc='${{ matrix.rfc }}'
-          if [ "$want" = "both" ] || [ "$want" = "$rfc" ]; then
-            echo "run=yes" >> $GITHUB_OUTPUT
-          else
-            echo "run=no" >> $GITHUB_OUTPUT
-          fi
-
-      - uses: actions/checkout@v4
-        if: steps.gate.outputs.run == 'yes'
+      - name: checkout
+        uses: actions/checkout@v4
 
       - name: deps
-        if: steps.gate.outputs.run == 'yes'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential zstd unzip wget python3
 
       - name: sdk
-        if: steps.gate.outputs.run == 'yes'
         run: |
           set -e
           URL=https://downloads.immortalwrt.org/releases/25.12.2/targets/ramips/mt76x8/immortalwrt-sdk-25.12.2-ramips-mt76x8_gcc-14.3.0_musl.Linux-x86_64.tar.zst
-          wget -q --tries=3 --timeout=120 "$URL" -O /tmp/sdk.tar.zst
+          wget -q --tries=3 --timeout=180 "$URL" -O /tmp/sdk.tar.zst
           mkdir -p /opt/sdk
           tar --zstd -xf /tmp/sdk.tar.zst -C /opt/sdk --strip-components=1
           ls /opt/sdk | head
 
       - name: openssl
-        if: steps.gate.outputs.run == 'yes'
         run: |
           set -e
           export STAGING_DIR=/opt/sdk/staging_dir
@@ -60,20 +38,38 @@ jobs:
           ls -d $SYSROOT/usr/include/openssl
 
       - name: unpack
-        if: steps.gate.outputs.run == 'yes'
         run: |
           set -e
           unzip -q openCAPWAP-master-source.zip
           ls -d openCAPWAP-master
 
-      - name: patch-enum
-        if: steps.gate.outputs.run == 'yes'
+      - name: build-rfc0
         run: |
           set -e
-          cd openCAPWAP-master
-          RFC=${{ matrix.rfc }} python3 - <<'PY'
+          export STAGING_DIR=/opt/sdk/staging_dir
+          export PATH=$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH
+          CROSS=mipsel-openwrt-linux-musl-
+          cp -r openCAPWAP-master work0
+          cd work0
+          make AC \
+            CC=${CROSS}gcc \
+            CFLAGS="-Os -ffunction-sections -fdata-sections -DLOCALUDP -DOPENSSL_NO_KRB5 -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common -I$SYSROOT/usr/include" \
+            LDFLAGS="-Wl,--gc-sections -L$SYSROOT/usr/lib -lssl -lcrypto -lpthread -ldl"
+          ${CROSS}strip --strip-unneeded AC -o capwap-ac-rfc0
+          ls -l capwap-ac-rfc0
+          file capwap-ac-rfc0
+          ${CROSS}readelf -d capwap-ac-rfc0 | grep NEEDED || true
+
+      - name: build-rfc1
+        run: |
+          set -e
+          export STAGING_DIR=/opt/sdk/staging_dir
+          export PATH=$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH
+          CROSS=mipsel-openwrt-linux-musl-
+          cp -r openCAPWAP-master work1
+          cd work1
+          RFC=1 python3 - <<'PY'
           import os, re, io
-          rfc = os.environ.get("RFC") == "1"
           p = "CWProtocol.h"
           s = io.open(p, encoding="utf-8", errors="surrogateescape").read()
           MAP = {
@@ -90,37 +86,32 @@ jobs:
               "STATION_CONFIGURATION_REQUEST": 28, "STATION_CONFIGURATION_RESPONSE": 29,
               "WLAN_CONFIGURATION_REQUEST": 26, "WLAN_CONFIGURATION_RESPONSE": 27,
           }
-          if rfc:
-              for k, v in MAP.items():
-                  s = re.sub(r"(#define\s+CW_MSG_TYPE_VALUE_" + k + r"\s+)\d+", r"\g<1>" + str(v), s)
-              io.open(p, "w", encoding="utf-8", errors="surrogateescape").write(s)
+          for k, v in MAP.items():
+              s = re.sub(r"(#define\s+CW_MSG_TYPE_VALUE_" + k + r"\s+)\d+", r"\g<1>" + str(v), s)
+          io.open(p, "w", encoding="utf-8", errors="surrogateescape").write(s)
           for key in ("ECHO_REQUEST", "IMAGE_DATA_REQUEST", "CONFIGURE_REQUEST"):
               m = re.search(r"#define\s+CW_MSG_TYPE_VALUE_" + key + r"\s+(\d+)", s)
               print("%-24s = %s" % (key, m.group(1) if m else "?"))
           PY
-
-      - name: build
-        if: steps.gate.outputs.run == 'yes'
-        run: |
-          set -e
-          export STAGING_DIR=/opt/sdk/staging_dir
-          export PATH=$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH
-          CROSS=mipsel-openwrt-linux-musl-
-          cd openCAPWAP-master
           make AC \
             CC=${CROSS}gcc \
             CFLAGS="-Os -ffunction-sections -fdata-sections -DLOCALUDP -DOPENSSL_NO_KRB5 -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common -I$SYSROOT/usr/include" \
             LDFLAGS="-Wl,--gc-sections -L$SYSROOT/usr/lib -lssl -lcrypto -lpthread -ldl"
-          ${CROSS}strip --strip-unneeded AC -o capwap-ac
-          ls -l AC capwap-ac
-          file capwap-ac
-          ${CROSS}readelf -d capwap-ac | grep NEEDED || true
-          ${CROSS}readelf -h capwap-ac | grep -E "Class|Machine|Data"
+          ${CROSS}strip --strip-unneeded AC -o capwap-ac-rfc1
+          ls -l capwap-ac-rfc1
+          file capwap-ac-rfc1
+          ${CROSS}readelf -d capwap-ac-rfc1 | grep NEEDED || true
 
-      - name: upload
-        if: steps.gate.outputs.run == 'yes'
+      - name: upload-rfc0
         uses: actions/upload-artifact@v4
         with:
-          name: capwap-ac-rfc${{ matrix.rfc }}
-          path: openCAPWAP-master/capwap-ac
+          name: capwap-ac-rfc0
+          path: work0/capwap-ac-rfc0
+          if-no-files-found: error
+
+      - name: upload-rfc1
+        uses: actions/upload-artifact@v4
+        with:
+          name: capwap-ac-rfc1
+          path: work1/capwap-ac-rfc1
           if-no-files-found: error
