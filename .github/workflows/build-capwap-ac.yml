@@ -1,5 +1,5 @@
 name: capwap-build
-run-name: A200G Run 51 zero-based Radio ID + Join ownership repair
+run-name: A200G Run 52 embedded C Bootstrap worker on Run 51 baseline
 
 permissions:
   contents: write
@@ -177,6 +177,47 @@ jobs:
 
           echo "===== Run 51 repaired Join/Configure radio-ID guards ====="
           grep -n "CWIEEEBindingIsRadioIDValid\|CWTransferJoinString\|CWTransferJoinVendorInfos" "$SRC/IEEEBinding.h" "$SRC/ACJoinState.c" "$SRC/ACConfigureState.c"
+      - name: apply-a200g-bootstrap-run52
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          PATCH_B64="$RUNNER_TEMP/a200g-bootstrap-run52.patch.gz.b64"
+          PATCH_FILE="$RUNNER_TEMP/a200g-bootstrap-run52.patch"
+
+          cat \
+            tools/a200g-bootstrap-run52.patch.gz.b64.part01 \
+            tools/a200g-bootstrap-run52.patch.gz.b64.part02 \
+            tools/a200g-bootstrap-run52.patch.gz.b64.part03 \
+            tools/a200g-bootstrap-run52.patch.gz.b64.part04 \
+            tools/a200g-bootstrap-run52.patch.gz.b64.part05 \
+            tools/a200g-bootstrap-run52.patch.gz.b64.part06 \
+            > "$PATCH_B64"
+          test "$(wc -c < "$PATCH_B64")" -eq 22376
+          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
+          test -s "$PATCH_FILE"
+          echo "Run 52 patch SHA-256:"
+          sha256sum "$PATCH_FILE"
+
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
+            echo "PATCHED: embedded A200GBootstrap worker applied to Run 51"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            echo "PASS: Run 52 Bootstrap integration already present"
+          else
+            echo "FAIL: source is not exact Run 51 baseline or fully patched Run 52; refusing partial patch"
+            exit 1
+          fi
+
+          grep -Fq 'A200GBootstrap.o' "$SRC/Makefile"
+          grep -Fq '</A200G_BOOTSTRAP_AP_ADDRESS>' "$SRC/config.ac"
+          grep -Fq '</A200G_BOOTSTRAP_TELNET_PORT>' "$SRC/config.ac"
+          grep -Fq '</A200G_BOOTSTRAP_TELNET_PASSWORD>' "$SRC/config.ac"
+          grep -Fq '</A200G_BOOTSTRAP_ACINFO>' "$SRC/config.ac"
+          test -s "$SRC/A200GBootstrap.c"
+          test -s "$SRC/A200GBootstrap.h"
+          echo "PASS: worker, object list, and all four mandatory config values present"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
@@ -277,6 +318,8 @@ jobs:
           python3 tools/check_a200g_autodiscovery.py
           python3 tests/test_a200g_radio_id_validation.py
           python3 tests/test_a200g_join_ownership.py
+          python3 tests/check_a200g_bootstrap_integration.py
+          bash tests/run_a200g_bootstrap_telnet.sh
           python3 tools/check_capwap_enum.py --expect-mode 0
           bash tests/run_control_header_h3c_sequence.sh
           python3 - "$SRC" "$RUNNER_TEMP/test_protocol_message_free_macro.c" <<'PY'
