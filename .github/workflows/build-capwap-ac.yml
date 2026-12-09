@@ -1,4 +1,4 @@
-name: "capwap-build"
+name: capwap-build
 
 on:
   workflow_dispatch:
@@ -8,43 +8,34 @@ on:
 
 jobs:
   build-ac:
-    name: "build-ac"
-    runs-on: "ubuntu-22.04"
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - rfc: "0"
-            out: "capwap-ac-rfc0"
-          - rfc: "1"
-            out: "capwap-ac-rfc1"
-
+    name: build-ac
+    runs-on: ubuntu-22.04
     steps:
-      - name: "checkout"
-        uses: "actions/checkout@v4"
+      - name: checkout
+        uses: actions/checkout@v4
 
-      - name: "deps"
+      - name: deps
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential zstd unzip wget python3 ca-certificates libssl-dev libnl-3-dev libnl-genl-3-dev
 
-      - name: "sdk"
+      - name: sdk
         shell: bash
         run: |
           set -euo pipefail
           SDK_URL="https://downloads.immortalwrt.org/releases/25.12.2/targets/ramips/mt76x8/immortalwrt-sdk-25.12.2-ramips-mt76x8_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
-          wget -q --tries=3 --timeout=300 "$SDK_URL" -O "$RUNNER_TEMP/sdk.tar.zst"ls -l "$RUNNER_TEMP/sdk.tar.zst"
+          wget -q --tries=3 --timeout=300 "$SDK_URL" -O "$RUNNER_TEMP/sdk.tar.zst"
+          ls -l "$RUNNER_TEMP/sdk.tar.zst"
           sudo rm -rf /opt/sdk
           sudo mkdir -p /opt/sdk
           sudo tar --zstd -xf "$RUNNER_TEMP/sdk.tar.zst" -C /opt/sdk --strip-components=1
           ls /opt/sdk/staging_dir
-          TC="/opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl"
-          test -d "$TC"
-          "$TC/bin/mipsel-openwrt-linux-musl-gcc" --version | head -1
+          test -d /opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl
+          /opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin/mipsel-openwrt-linux-musl-gcc --version | head -1
 
-      - name: "unpack"
+      - name: unpack
         shell: bash
         run: |
           set -euo pipefail
@@ -55,109 +46,118 @@ jobs:
             unzip -q "$SRC_ZIP" -d .capwap-unpack
             mapfile -t candidates < <(find .capwap-unpack -type f -name ACMainLoop.c -printf '%h\n' | sort -u)
             if [ "${#candidates[@]}" -ne 1 ]; then
-              echo "[FAIL] ACMainLoop.c dirs=${#candidates[@]} expected 1"
-              printf '%s\n' "${candidates[@]}"exit 1
+              echo "FAIL: ACMainLoop.c dir count is ${#candidates[@]}, expected 1"
+              printf '%s\n' "${candidates[@]}"
+              exit 1
             fi
             cp -a "${candidates[0]}/." openCAPWAP-master/
           elif [ -f openCAPWAP-master/ACMainLoop.c ]; then
-            echo "[OK] source tree already in repo"
+            echo "OK: source tree already in repo"
           else
-            echo "[FAIL] no source zip and no openCAPWAP-master/ACMainLoop.c"
+            echo "FAIL: no source zip and no openCAPWAP-master/ACMainLoop.c"
             exit 1
           fi
           test -f openCAPWAP-master/Makefile
           test -f openCAPWAP-master/CWProtocol.h
           test -f openCAPWAP-master/tools/check_capwap_enum.py
-          echo "[OK] sources ready"
+          echo "OK: sources ready"
 
-      - name: "build"
+      - name: build-ac
         shell: bash
-        env:
-          RFC: ${{ matrix.rfc }}
         run: |
           set -euo pipefail
           export STAGING_DIR="/opt/sdk/staging_dir"
           export PATH="$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH"
           cd openCAPWAP-master
-          make clean > /dev/null 2>&1 || true
-          make AC -j"$(nproc)" CC="mipsel-openwrt-linux-musl-gcc" CAPWAP_RFC_ENUM="$RFC" CAPWAP_ENUM_EXPECTED="auto" CFLAGS="-Os -fcommon -fgnu89-inline -D_GNU_SOURCE -DCW_AC_ONLY_BUILD -DCW_AC_NO_TAP -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common -I/usr/include/libnl3" LDFLAGS="-lpthread -ldl"test -f AC
-
-      - name: "verify"
-        shell: bash
-        env:
-          OUT: ${{ matrix.out }}
-        run: |
-          set -euo pipefail
-          export STAGING_DIR="/opt/sdk/staging_dir"
-          export PATH="$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH"
-          cd openCAPWAP-master
-          mipsel-openwrt-linux-musl-strip --strip-unneeded AC -o "../$OUT"
+          for RFC in 0 1
+          do
+            echo "===== build rfc$RFC ====="
+            make clean > /dev/null 2>&1 || true
+            make AC -j"$(nproc)" CC="mipsel-openwrt-linux-musl-gcc" CAPWAP_RFC_ENUM="$RFC" CAPWAP_ENUM_EXPECTED="auto" CFLAGS="-Os -fcommon -fgnu89-inline -D_GNU_SOURCE -DCW_AC_ONLY_BUILD -DCW_AC_NO_TAP -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common -I/usr/include/libnl3" LDFLAGS="-lpthread -ldl"
+            test -f AC
+            mipsel-openwrt-linux-musl-strip --strip-unneeded AC -o "../capwap-ac-rfc$RFC"
+          done
           cd ..
-          ls -l "$OUT"
-          mipsel-openwrt-linux-musl-readelf -h "$OUT" | grep -E "Class|Data|Machine"
-          mipsel-openwrt-linux-musl-readelf -d "$OUT" | grep NEEDED || echo "no extra NEEDED"
-          sha256sum "$OUT"
-          mipsel-openwrt-linux-musl-readelf -h "$OUT" | grep -q "ELF32"
-          mipsel-openwrt-linux-musl-readelf -h "$OUT" | grep -q "MIPS"
-          mipsel-openwrt-linux-musl-readelf -h "$OUT" | grep -qi "little endian"
+          ls -l capwap-ac-rfc0 capwap-ac-rfc1
 
-      - name: "upload"
-        uses: "actions/upload-artifact@v4"
+      - name: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          export STAGING_DIR="/opt/sdk/staging_dir"
+          export PATH="$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH"
+          for RFC in 0 1
+          do
+            F="capwap-ac-rfc$RFC"
+            echo "===== $F ====="
+            readelf -h "$F" | grep -E "Class|Data|Machine"
+            readelf -d "$F" | grep NEEDED || echo "no extra NEEDED"
+            sha256sum "$F"
+            readelf -h "$F" | grep -q "ELF32"
+            readelf -h "$F" | grep -q "MIPS"
+            readelf -h "$F" | grep -qi "little endian"
+          done
+
+      - name: upload-rfc0
+        uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.out }}
-          path: ${{ matrix.out }}if-no-files-found: "error"
+          name: capwap-ac-rfc0
+          path: capwap-ac-rfc0
+          if-no-files-found: error
+
+      - name: upload-rfc1
+        uses: actions/upload-artifact@v4
+        with:
+          name: capwap-ac-rfc1
+          path: capwap-ac-rfc1
+          if-no-files-found: error
 
   build-rust-helper:
-    name: "build-rust-helper"
-    runs-on: "ubuntu-22.04"
-    if: ${{ hashFiles('a200g-ap-reconnectd/Cargo.toml') != '' }}
-
+    name: build-rust-helper
+    runs-on: ubuntu-22.04
     steps:
-      - name: "checkout"
-        uses: "actions/checkout@v4"
+      - name: checkout
+        uses: actions/checkout@v4
 
-      - name: "deps"
+      - name: deps
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential zstd wget ca-certificates
 
-      - name: "sdk"
+      - name: build-helper
         shell: bash
         run: |
           set -euo pipefail
+          if [ ! -f a200g-ap-reconnectd/Cargo.toml ]; then
+            echo "skip: a200g-ap-reconnectd/Cargo.toml not found"
+            exit 0
+          fi
           SDK_URL="https://downloads.immortalwrt.org/releases/25.12.2/targets/ramips/mt76x8/immortalwrt-sdk-25.12.2-ramips-mt76x8_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
           wget -q --tries=3 --timeout=300 "$SDK_URL" -O "$RUNNER_TEMP/sdk.tar.zst"
           sudo rm -rf /opt/sdk
           sudo mkdir -p /opt/sdk
           sudo tar --zstd -xf "$RUNNER_TEMP/sdk.tar.zst" -C /opt/sdk --strip-components=1
-          test -d /opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl- name: "rust"
-        shell: bash
-        run: |
-          set -euo pipefail
+          GCC="/opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin/mipsel-openwrt-linux-musl-gcc"
+          test -x "$GCC"
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add mipsel-unknown-linux-musl
-
-      - name: "cargo-build"
-        shell: bash
-        env:
-          STAGING_DIR: "/opt/sdk/staging_dir"
-          CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER: "/opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin/mipsel-openwrt-linux-musl-gcc"
-          CC_mipsel_unknown_linux_musl: "/opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin/mipsel-openwrt-linux-musl-gcc"
-        run: |
-          set -euo pipefail
           cd a200g-ap-reconnectd
+          export CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER="$GCC"
+          export CC_mipsel_unknown_linux_musl="$GCC"
           cargo build --release --target mipsel-unknown-linux-musl
           BIN="target/mipsel-unknown-linux-musl/release/a200g-ap-reconnectd"
           test -f "$BIN"
           ls -l "$BIN"
           sha256sum "$BIN"
-          cp "$BIN" ./a200g-ap-reconnectd-mipsel
+          cp "$BIN" ../a200g-ap-reconnectd-mipsel
+          readelf -h "$BIN" | grep -E "Class|Machine"
 
-      - name: "upload"
-        uses: "actions/upload-artifact@v4"        with:
-          name: "a200g-ap-reconnectd-mipsel"
-          path: "a200g-ap-reconnectd/a200g-ap-reconnectd-mipsel"
-          if-no-files-found: "error"
+      - name: upload-helper
+        uses: actions/upload-artifact@v4
+        with:
+          name: a200g-ap-reconnectd-mipsel
+          path: a200g-ap-reconnectd-mipsel
+          if-no-files-found: warn
