@@ -122,6 +122,34 @@ jobs:
           test -f openCAPWAP-master/tools/check_capwap_enum.py
           echo "OK: sources ready, $(ls openCAPWAP-master/*.c | wc -l) c files"
 
+      - name: openssl-headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/ossl-include
+          mkdir -p /tmp/ossl-include/openssl
+          if [ -d /usr/include/openssl ]; then
+            cp -a /usr/include/openssl/. /tmp/ossl-include/openssl/
+          fi
+          for d in /usr/include/*-linux-gnu/openssl
+          do
+            [ -d "$d" ] || continue
+            cp -af "$d/." /tmp/ossl-include/openssl/
+          done
+          if [ ! -f /tmp/ossl-include/openssl/opensslconf.h ]; then
+            f="$(find /usr/include -name opensslconf.h 2>/dev/null | head -1)"
+            [ -n "$f" ] || { echo "FAIL: opensslconf.h missing"; exit 1; }
+            cp "$f" /tmp/ossl-include/openssl/
+          fi
+          if [ ! -f /tmp/ossl-include/openssl/configuration.h ]; then
+            f="$(find /usr/include -name configuration.h -path '*openssl*' 2>/dev/null | head -1)"
+            if [ -n "$f" ]; then
+              cp "$f" /tmp/ossl-include/openssl/
+            fi
+          fi
+          test -f /tmp/ossl-include/openssl/ssl.h
+          echo "openssl headers ready: $(ls /tmp/ossl-include/openssl | wc -l) files"
+
       - name: build-ac
         shell: bash
         run: |
@@ -129,16 +157,23 @@ jobs:
           export STAGING_DIR="/opt/sdk/staging_dir"
           export PATH="$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH"
           cd openCAPWAP-master
+          CFLAGS_BASE="-Os -fcommon -fgnu89-inline -D_GNU_SOURCE -DCW_AC_ONLY_BUILD -DCW_AC_NO_TAP -D__UAPI_DEF_ETHHDR=0 -D__uint32_t=uint32_t -D__int32_t=int32_t -D__uint16_t=uint16_t -D__int16_t=int16_t -D__uint8_t=uint8_t -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common -I/tmp/ossl-include"
           for RFC in 0 1
           do
             echo "===== build rfc$RFC ====="
             make clean > /dev/null 2>&1 || true
-            make AC -j"$(nproc)" CC="mipsel-openwrt-linux-musl-gcc" CAPWAP_RFC_ENUM="$RFC" CAPWAP_ENUM_EXPECTED="auto" CFLAGS="-Os -fcommon -fgnu89-inline -D_GNU_SOURCE -DCW_AC_ONLY_BUILD -DCW_AC_NO_TAP -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common -I/usr/include/libnl3" LDFLAGS="-lpthread -ldl"
+            make AC -j"$(nproc)" CC="mipsel-openwrt-linux-musl-gcc" CAPWAP_RFC_ENUM="$RFC" CAPWAP_ENUM_EXPECTED="auto" CFLAGS="$CFLAGS_BASE -DCAPWAP_RFC_ENUM=$RFC" LDFLAGS="-lpthread -ldl"
             test -f AC
-            mipsel-openwrt-linux-musl-strip --strip-unneeded AC -o "../capwap-ac-rfc$RFC"
+            if command -v mipsel-openwrt-linux-musl-strip > /dev/null 2>&1
+            then
+              mipsel-openwrt-linux-musl-strip --strip-unneeded AC -o "../capwap-ac-rfc$RFC"
+            else
+              cp AC "../capwap-ac-rfc$RFC"
+            fi
           done
           cd ..
           ls -l capwap-ac-rfc0 capwap-ac-rfc1
+          sha256sum capwap-ac-rfc0 capwap-ac-rfc1
 
       - name: verify
         shell: bash
