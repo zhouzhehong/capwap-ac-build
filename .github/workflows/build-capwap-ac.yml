@@ -1,5 +1,5 @@
 name: capwap-build
-run-name: A200G Configure heap fix fresh rebuild
+run-name: A200G Run 51 zero-based Radio ID + Join ownership repair
 
 permissions:
   contents: write
@@ -153,6 +153,30 @@ jobs:
           echo "===== repaired source files ====="
           grep -n "CWACRequestTimer\|CWACTakeTimerEvent\|calloc.*radiosInfo" "$SRC/ACMainLoop.c" "$SRC/ACJoinState.c" "$SRC/CWThread.c" || true
 
+      - name: apply-a200g-run51-join-radioid-ownership-repair
+        shell: bash
+        run: |
+          set -euo pipefail
+          PATCH_B64="$GITHUB_WORKSPACE/tools/a200g-run51-join-radioid-ownership.patch.gz.b64"
+          PATCH_FILE="$RUNNER_TEMP/a200g-run51-join-radioid-ownership.patch"
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+
+          test -s "$PATCH_B64"
+          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
+          test -s "$PATCH_FILE"
+
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
+            echo "PATCHED: Run 51 zero-based Radio ID and Join ownership repair applied"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            echo "PASS: Run 51 repair already present in source archive"
+          else
+            echo "FAIL: source archive is neither Run 50 nor fully repaired Run 51; refusing partial patch"
+            exit 1
+          fi
+
+          echo "===== Run 51 repaired Join/Configure radio-ID guards ====="
+          grep -n "CWIEEEBindingIsRadioIDValid\|CWTransferJoinString\|CWTransferJoinVendorInfos" "$SRC/IEEEBinding.h" "$SRC/ACJoinState.c" "$SRC/ACConfigureState.c"
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
@@ -251,6 +275,8 @@ jobs:
           python3 tests/check_a200g_run_entry_wlan.py
           python3 tools/check_a200g_rtk_batch_layout.py
           python3 tools/check_a200g_autodiscovery.py
+          python3 tests/test_a200g_radio_id_validation.py
+          python3 tests/test_a200g_join_ownership.py
           python3 tools/check_capwap_enum.py --expect-mode 0
           bash tests/run_control_header_h3c_sequence.sh
           python3 - "$SRC" "$RUNNER_TEMP/test_protocol_message_free_macro.c" <<'PY'
