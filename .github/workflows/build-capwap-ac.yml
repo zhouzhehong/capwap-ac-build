@@ -1,28 +1,28 @@
-set -euo pipefail
+      - name: unpack
+        run: |
+          set -euo pipefail
 
-rm -rf .capwap-unpack openCAPWAP-master
-mkdir -p .capwap-unpack openCAPWAP-master
+          rm -rf .capwap-unpack openCAPWAP-master
+          mkdir -p .capwap-unpack openCAPWAP-master
 
-unzip -q openCAPWAP-master-source.zip -d .capwap-unpack
+          unzip -q openCAPWAP-master-source.zip -d .capwap-unpack
 
-mapfile -t candidates < <(
-  find .capwap-unpack -type f -name ACMainLoop.c -printf '%h\n'
-)
+          mapfile -t candidates < <(
+            find .capwap-unpack -type f -name ACMainLoop.c -printf '%h\n'
+          )
 
-if [ "${#candidates[@]}" -ne 1 ]; then
-  echo "[FAIL] Expected exactly one AC source directory, found ${#candidates[@]}"
-  find .capwap-unpack -type f -name ACMainLoop.c -print
-  exit 1
-fi
+          if [ "${#candidates[@]}" -ne 1 ]; then
+            echo "[FAIL] Expected exactly one AC source directory"
+            exit 1
+          fi
 
-SRC_DIR="${candidates[0]}"
+          SRC_DIR="${candidates[0]}"
+          test -f "$SRC_DIR/Makefile"
+          test -f "$SRC_DIR/CWProtocol.h"
 
-test -f "$SRC_DIR/Makefile"
-test -f "$SRC_DIR/CWProtocol.h"
+          cp -a "$SRC_DIR"/. openCAPWAP-master/
 
-cp -a "$SRC_DIR"/. openCAPWAP-master/
+          test -f openCAPWAP-master/Makefile
+          test -f openCAPWAP-master/ACMainLoop.c
 
-test -f openCAPWAP-master/Makefile
-test -f openCAPWAP-master/ACMainLoop.c
-
-echo "[OK] AC source extracted from: $SRC_DIR"
+          echo "[OK] AC source extracted from: $SRC_DIR"
