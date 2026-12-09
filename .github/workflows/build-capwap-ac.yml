@@ -217,6 +217,9 @@ jobs:
           print("PASS: production Configure cleanup source invariants")
           PY
 
+          rm -rf openCAPWAP-master
+          mkdir -p openCAPWAP-master
+          cp -a "$SRC/." openCAPWAP-master/
           cd openCAPWAP-master
           python3 tools/check_a200g_integration.py
           python3 tests/check_a200g_run_entry_wlan.py
