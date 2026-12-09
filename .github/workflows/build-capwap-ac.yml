@@ -318,6 +318,14 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
             "$RUNNER_TEMP/test_protocol_message_free_macro"
 
+      - name: upload-source-tree-for-repair-analysis
+        uses: actions/upload-artifact@v4
+        with:
+          name: capwap-source-tree-for-repair-analysis
+          path: openCAPWAP-master/
+          include-hidden-files: true
+          if-no-files-found: error
+
       - name: openssl-headers
         shell: bash
         run: |
