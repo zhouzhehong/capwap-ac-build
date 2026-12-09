@@ -2,6 +2,7 @@ name: capwap-build
 run-name: A200G Run 52 embedded C Bootstrap worker on Run 51 baseline
 
 permissions:
+  actions: read
   contents: write
 
 on:
@@ -57,6 +58,15 @@ jobs:
           test -d /opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl
           /opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin/mipsel-openwrt-linux-musl-gcc --version | head -1
 
+      - name: download-run51-audited-source-baseline
+        uses: actions/download-artifact@v4
+        with:
+          name: capwap-source-tree-for-repair-analysis
+          path: .capwap-run51-source
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 48336559140
+
       - name: unpack
         shell: bash
         run: |
@@ -65,7 +75,10 @@ jobs:
           rm -rf .capwap-unpack
           mkdir -p .capwap-unpack
 
-          if [ -f openCAPWAP-master/ACMainLoop.c ]; then
+          if [ -f .capwap-run51-source/ACMainLoop.c ]; then
+            SRC_DIR=".capwap-run51-source"
+            echo "OK: using immutable Run 51 final source-tree artifact"
+          elif [ -f openCAPWAP-master/ACMainLoop.c ]; then
             SRC_DIR="openCAPWAP-master"
             echo "OK: repo already has openCAPWAP-master"
           else
