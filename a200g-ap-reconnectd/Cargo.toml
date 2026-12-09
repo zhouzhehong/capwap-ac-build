@@ -1,0 +1,17 @@
+[package]
+name = "a200g-ap-reconnectd"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+description = "MAC-targeted A200G runtime acinfo bootstrap helper for OpenWrt"
+
+[[bin]]
+name = "a200g-ap-reconnectd"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
