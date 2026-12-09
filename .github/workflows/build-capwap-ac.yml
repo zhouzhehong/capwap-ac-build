@@ -128,6 +128,31 @@ jobs:
           test -f openCAPWAP-master/tools/check_capwap_enum.py
           echo "OK: sources ready, $(ls openCAPWAP-master/*.c | wc -l) c files"
 
+      - name: apply-a200g-configure-source-repair
+        shell: bash
+        run: |
+          set -euo pipefail
+          PATCH_B64="$GITHUB_WORKSPACE/tools/a200g-configure-repair.patch.gz.b64"
+          PATCH_FILE="$RUNNER_TEMP/a200g-configure-repair.patch"
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+
+          test -s "$PATCH_B64"
+          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
+          test -s "$PATCH_FILE"
+
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
+            echo "PATCHED: audited Configure source repair applied"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            echo "PASS: Configure source repair already present in archive"
+          else
+            echo "FAIL: source archive is neither exact baseline nor fully repaired; refusing partial patch"
+            exit 1
+          fi
+
+          echo "===== repaired source files ====="
+          grep -n "CWACRequestTimer\|CWACTakeTimerEvent\|calloc.*radiosInfo" "$SRC/ACMainLoop.c" "$SRC/ACJoinState.c" "$SRC/CWThread.c" || true
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
