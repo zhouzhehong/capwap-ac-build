@@ -227,9 +227,93 @@ jobs:
           python3 tools/check_a200g_autodiscovery.py
           python3 tools/check_capwap_enum.py --expect-mode 0
           bash tests/run_control_header_h3c_sequence.sh
-          cc -D_GNU_SOURCE -I. -I/usr/include/libnl3 -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common \
-            -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer \
-            tests/test_protocol_message_free_macro.c -o "$RUNNER_TEMP/test_protocol_message_free_macro"
+          python3 - "$SRC" "$RUNNER_TEMP/test_protocol_message_free_macro.c" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          root = Path(sys.argv[1])
+          common = (root / "CWCommon.h").read_text(encoding="utf-8")
+          proto = (root / "CWProtocol.h").read_text(encoding="utf-8")
+
+          struct = re.search(
+              r"typedef\s+struct\s*\{\s*char\s*\*msg\s*;\s*int\s+offset\s*;\s*int\s+data_msgType\s*;\s*\}\s*CWProtocolMessage\s*;",
+              proto,
+              re.S,
+          )
+          if not struct:
+              raise SystemExit("FAIL: production CWProtocolMessage layout not found")
+
+          free_object = None
+          for line in common.splitlines():
+              if re.match(r"^#define[ \t]+CW_FREE_OBJECT\(obj_name\)", line):
+                  free_object = line
+                  break
+          if not free_object:
+              raise SystemExit("FAIL: production CW_FREE_OBJECT macro not found")
+
+          lines = proto.splitlines(keepends=True)
+          free_protocol = None
+          for i, line in enumerate(lines):
+              if re.match(r"^#define[ \t]+CW_FREE_PROTOCOL_MESSAGE\(mess\)", line):
+                  macro_lines = [line]
+                  while macro_lines[-1].rstrip("\r\n").endswith("\\"):
+                      i += 1
+                      if i >= len(lines):
+                          raise SystemExit("FAIL: unterminated production free-message macro")
+                      macro_lines.append(lines[i])
+                  free_protocol = "".join(macro_lines)
+                  break
+          if not free_protocol:
+              raise SystemExit("FAIL: production CW_FREE_PROTOCOL_MESSAGE macro not found")
+
+          source = """#include <stddef.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+
+          """ + struct.group(0) + "\n" + free_object + "\n" + free_protocol + """
+
+          static void free_message_array(CWProtocolMessage *messages, int count)
+          {
+              int i;
+              for (i = 0; i < count; ++i)
+                  CW_FREE_PROTOCOL_MESSAGE(messages[i]);
+          }
+
+          static int run_case(int count)
+          {
+              int i;
+              CWProtocolMessage *messages = calloc((size_t)count, sizeof(*messages));
+              if (messages == NULL) return 1;
+              for (i = 0; i < count; ++i) {
+                  messages[i].msg = malloc(32);
+                  if (messages[i].msg == NULL) return 2;
+                  messages[i].offset = i + 1;
+              }
+              free_message_array(messages, count);
+              for (i = 0; i < count; ++i) {
+                  if (messages[i].msg != NULL || messages[i].offset != 0) {
+                      free(messages);
+                      return 3;
+                  }
+              }
+              free(messages);
+              return 0;
+          }
+
+          int main(void)
+          {
+              if (run_case(2) != 0) return 1;
+              if (run_case(6) != 0) return 2;
+              puts("PASS: extracted production free macro; 2-radio and 6-element cases");
+              return 0;
+          }
+          """
+          Path(sys.argv[2]).write_text(source, encoding="utf-8")
+          print("PASS: isolated harness generated from production struct and macros")
+          PY
+          cc -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer \
+            "$RUNNER_TEMP/test_protocol_message_free_macro.c" -o "$RUNNER_TEMP/test_protocol_message_free_macro"
           ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
             "$RUNNER_TEMP/test_protocol_message_free_macro"
 
