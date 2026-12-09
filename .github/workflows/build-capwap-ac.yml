@@ -379,6 +379,38 @@ jobs:
           ls -l capwap-ac-rfc0 capwap-ac-rfc1
           sha256sum capwap-ac-rfc0 capwap-ac-rfc1
 
+      - name: build-free-trace-diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          export STAGING_DIR="/opt/sdk/staging_dir"
+          export PATH="$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH"
+          cd openCAPWAP-master
+
+          TRACE_MAKE="$RUNNER_TEMP/Makefile.trace"
+          cp Makefile "$TRACE_MAKE"
+          printf '\nAC_OBJS += %s/ACFreeTrace.o\n' "$RUNNER_TEMP" >> "$TRACE_MAKE"
+
+          # Clean normal objects first; the regular RFC0/RFC1 release ELF files
+          # have already been copied to the workspace root by build-ac.
+          make -f "$TRACE_MAKE" clean
+          mipsel-openwrt-linux-musl-gcc -g -O1 -fno-inline -fno-omit-frame-pointer \
+            -fno-optimize-sibling-calls -c ../diagnostics/a200g_free_trace.c \
+            -o "$RUNNER_TEMP/ACFreeTrace.o"
+
+          CFLAGS_TRACE="-Os -fcommon -fgnu89-inline -D_GNU_SOURCE -DCW_AC_ONLY_BUILD -DCW_AC_NO_TAP -D__UAPI_DEF_ETHHDR=0 -D__uint32_t=uint32_t -D__int32_t=int32_t -D__uint16_t=uint16_t -D__int16_t=int16_t -D__uint8_t=uint8_t -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common -I/tmp/ossl-include -DCAPWAP_RFC_ENUM=0 -g -O1 -fno-inline -fno-omit-frame-pointer -fno-optimize-sibling-calls"
+          make -f "$TRACE_MAKE" AC -j"$(nproc)" \
+            CC="mipsel-openwrt-linux-musl-gcc" \
+            CAPWAP_RFC_ENUM=0 CAPWAP_ENUM_EXPECTED=auto \
+            CFLAGS="$CFLAGS_TRACE" \
+            LDFLAGS="-lpthread -ldl -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=free"
+
+          cp AC ../capwap-ac-rfc0-free-trace
+          cd ..
+          readelf -h capwap-ac-rfc0-free-trace | grep -E "Class|Data|Type|Machine"
+          readelf -S capwap-ac-rfc0-free-trace | grep -E "\.debug_(info|line)"
+          sha256sum capwap-ac-rfc0-free-trace
+
       - name: verify
         shell: bash
         run: |
@@ -409,6 +441,13 @@ jobs:
         with:
           name: capwap-ac-rfc1
           path: capwap-ac-rfc1
+          if-no-files-found: error
+
+      - name: upload-free-trace-diagnostic
+        uses: actions/upload-artifact@v4
+        with:
+          name: capwap-ac-rfc0-free-trace
+          path: capwap-ac-rfc0-free-trace
           if-no-files-found: error
 
       - name: replace-audited-source-archive
