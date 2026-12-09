@@ -1,28 +1,369 @@
+name: capwap-build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+env:
+  SDK_URL: https://downloads.immortalwrt.org/releases/25.12.2/targets/ramips/mt76x8/immortalwrt-sdk-25.12.2-ramips-mt76x8_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+  SDK_DIR: /opt/sdk
+  TOOLCHAIN: toolchain-mipsel_24kc_gcc-14.3.0_musl
+  CROSS: mipsel-openwrt-linux-musl-
+  SOURCE_ZIP: openCAPWAP-A200G-WLAN-AutoDispatch-and-Rust-Reconnect-20261209.zip
+
+jobs:
+  build-ac:
+    name: build-ac-rfc${{ matrix.rfc }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        rfc: [0, 1]
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential zstd unzip wget python3 ca-certificates \
+            libssl-dev libnl-3-dev libnl-genl-3-dev
+
+      - name: cache-sdk
+        id: sdk-cache
+        uses: actions/cache@v4
+with:
+          path: /opt/sdk.tar.zst
+          key: immortalwrt-sdk-25.12.2-mt76x8
+
+      - name: fetch-sdk
+        run: |
+          set -euo pipefail
+          if [ ! -s /opt/sdk.tar.zst ]; then
+            wget -q --tries=3 --timeout=300 "$SDK_URL" -O /opt/sdk.tar.zst
+          fi
+          ls -l /opt/sdk.tar.zst
+          sudo rm -rf "$SDK_DIR"
+          sudo mkdir -p "$SDK_DIR"
+          sudo tar --zstd -xf /opt/sdk.tar.zst -C "$SDK_DIR" --strip-components=1
+          ls "$SDK_DIR/staging_dir"
+          test -d "$SDK_DIR/staging_dir/$TOOLCHAIN"
+          "$SDK_DIR/staging_dir/$TOOLCHAIN/bin/${CROSS}gcc" --version | head -1
+
       - name: unpack
         run: |
           set -euo pipefail
 
           rm -rf .capwap-unpack openCAPWAP-master
-          mkdir -p .capwap-unpack openCAPWAP-master
+          mkdir -p .capwap-unpack
 
-          unzip -q openCAPWAP-master-source.zip -d .capwap-unpack
-
-          mapfile -t candidates < <(
-            find .capwap-unpack -type f -name ACMainLoop.c -printf '%h\n'
-          )
-
-          if [ "${#candidates[@]}" -ne 1 ]; then
-            echo "[FAIL] Expected exactly one AC source directory"
+          if [ -f "$SOURCE_ZIP" ]; then
+            unzip -q "$SOURCE_ZIP" -d .capwap-unpack
+            mapfile -t candidates < <(find .capwap-unpack -type f -name ACMainLoop.c -printf '%h\n' | sort -u)
+            if [ "${#candidates[@]}" -ne 1 ]; then
+echo "[FAIL] ACMainLoop.c 所在目录数量=${#candidates[@]}，期望 1"
+              printf '%s\n' "${candidates[@]}"
+              exit 1
+            fi
+            cp -a "${candidates[0]}/." openCAPWAP-master/
+          elif [ -f openCAPWAP-master/ACMainLoop.c ]; then
+            echo "[OK] 仓库里已有源码目录，直接使用"
+          else
+            echo "[FAIL] 既没有 $SOURCE_ZIP，也没有 openCAPWAP-master/ACMainLoop.c"
             exit 1
           fi
 
-          SRC_DIR="${candidates[0]}"
-          test -f "$SRC_DIR/Makefile"
-          test -f "$SRC_DIR/CWProtocol.h"
+          test -f openCAPWAP-master/Makefile
+          test -f openCAPWAP-master/CWProtocol.h
+          test -f openCAPWAP-master/tools/check_capwap_enum.py
+          echo "[OK] 源码就绪：$(ls openCAPWAP-master/*.c | wc -l) 个 .c"
 
-          cp -a "$SRC_DIR"/. openCAPWAP-master/
+      - name: build-ac
+        run: |
+          set -euo pipefail
+          export STAGING_DIR="$SDK_DIR/staging_dir"
+          export PATH="$STAGING_DIR/$TOOLCHAIN/bin:$PATH"
+
+          cd openCAPWAP-master
+          make clean >/dev/null 2>&1 || true
+
+          make AC -j"$(nproc)" \
+            CC="${CROSS}gcc" \
+            CAPWAP_RFC_ENUM=${{ matrix.rfc }} \
+CAPWAP_ENUM_EXPECTED=auto \
+            CFLAGS="-Os -fcommon -fgnu89-inline -D_GNU_SOURCE -DCW_AC_ONLY_BUILD -DCW_AC_NO_TAP -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common -I/usr/include/libnl3" \
+            LDFLAGS="-lpthread -ldl"
+
+          test -f AC
+
+      - name: verify
+        run: |
+          set -euo pipefail
+          export STAGING_DIR="$SDK_DIR/staging_dir"
+          export PATH="$STAGING_DIR/$TOOLCHAIN/bin:$PATH"
+
+          cd openCAPWAP-master
+          OUT="capwap-ac-rfc${{ matrix.rfc }}"
+          "${CROSS}strip" --strip-unneeded AC -o "$OUT"
+
+          echo "--- file ---"
+          ls -l AC "$OUT"
+          echo "--- header ---"
+          "${CROSS}readelf" -h "$OUT" | grep -E 'Class|Data|Machine'
+          echo "--- needed ---"
+          "${CROSS}readelf" -d "$OUT" | grep NEEDED || echo "(none besides libc)"
+          echo "--- hash ---"
+          sha256sum "$OUT"
+
+          "${CROSS}readelf" -h "$OUT" | grep -q 'ELF32'
+          "${CROSS}readelf" -h "$OUT" | grep -q 'MIPS'
+"${CROSS}readelf" -h "$OUT" | grep -qi 'little endian'
+
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: capwap-ac-rfc${{ matrix.rfc }}
+          path: openCAPWAP-master/capwap-ac-rfc${{ matrix.rfc }}
+          if-no-files-found: error
+
+  build-rust-helper:
+    name: build-rust-helper
+    runs-on: ubuntu-22.04
+    if: ${{ hashFiles('a200g-ap-reconnectd/Cargo.toml') != '' }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential zstd wget ca-certificates
+
+      - name: fetch-sdk
+        run: |
+          set -euo pipefail
+          if [ ! -s /opt/sdk.tar.zst ]; then
+            wget -q --tries=3 --timeout=300 "$SDK_URL" -O /opt/sdk.tar.zst
+          fi
+          sudo rm -rf "$SDK_DIR"
+          sudo mkdir -p "$SDK_DIR"
+          sudo tar --zstd -xf /opt/sdk.tar.zst -C "$SDK_DIR" --strip-components=1
+test -d "$SDK_DIR/staging_dir/$TOOLCHAIN"
+
+      - name: rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add mipsel-unknown-linux-musl
+
+      - name: cargo-build
+        env:
+          STAGING_DIR: /opt/sdk/staging_dir
+          CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER: /opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin/mipsel-openwrt-linux-musl-gcc
+          CC_mipsel_unknown_linux_musl: /opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin/mipsel-openwrt-linux-musl-gcc
+        run: |
+          set -euo pipefail
+          cd a200g-ap-reconnectd
+          cargo build --release --target mipsel-unknown-linux-musl
+          BIN="target/mipsel-unknown-linux-musl/release/a200g-ap-reconnectd"
+          test -f "$BIN"
+          ls -l "$BIN"
+          sha256sum "$BIN"
+          cp "$BIN" ./a200g-ap-reconnectd-mipsel
+
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: a200g-ap-reconnectd-mipsel
+          path: a200g-ap-reconnectd/a200g-ap-reconnectd-mipsel
+          if-no-files-found: errorname: capwap-build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+env:
+  SDK_URL: https://downloads.immortalwrt.org/releases/25.12.2/targets/ramips/mt76x8/immortalwrt-sdk-25.12.2-ramips-mt76x8_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+  SDK_DIR: /opt/sdk
+  TOOLCHAIN: toolchain-mipsel_24kc_gcc-14.3.0_musl
+  CROSS: mipsel-openwrt-linux-musl-
+  SOURCE_ZIP: openCAPWAP-A200G-WLAN-AutoDispatch-and-Rust-Reconnect-20261209.zip
+
+jobs:
+  build-ac:
+    name: build-ac-rfc${{ matrix.rfc }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        rfc: [0, 1]
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential zstd unzip wget python3 ca-certificates \
+            libssl-dev libnl-3-dev libnl-genl-3-dev
+
+      - name: cache-sdk
+        id: sdk-cache
+        uses: actions/cache@v4
+with:
+          path: /opt/sdk.tar.zst
+          key: immortalwrt-sdk-25.12.2-mt76x8
+
+      - name: fetch-sdk
+        run: |
+          set -euo pipefail
+          if [ ! -s /opt/sdk.tar.zst ]; then
+            wget -q --tries=3 --timeout=300 "$SDK_URL" -O /opt/sdk.tar.zst
+          fi
+          ls -l /opt/sdk.tar.zst
+          sudo rm -rf "$SDK_DIR"
+          sudo mkdir -p "$SDK_DIR"
+          sudo tar --zstd -xf /opt/sdk.tar.zst -C "$SDK_DIR" --strip-components=1
+          ls "$SDK_DIR/staging_dir"
+          test -d "$SDK_DIR/staging_dir/$TOOLCHAIN"
+          "$SDK_DIR/staging_dir/$TOOLCHAIN/bin/${CROSS}gcc" --version | head -1
+
+      - name: unpack
+        run: |
+          set -euo pipefail
+
+          rm -rf .capwap-unpack openCAPWAP-master
+          mkdir -p .capwap-unpack
+
+          if [ -f "$SOURCE_ZIP" ]; then
+            unzip -q "$SOURCE_ZIP" -d .capwap-unpack
+            mapfile -t candidates < <(find .capwap-unpack -type f -name ACMainLoop.c -printf '%h\n' | sort -u)
+            if [ "${#candidates[@]}" -ne 1 ]; then
+echo "[FAIL] ACMainLoop.c 所在目录数量=${#candidates[@]}，期望 1"
+              printf '%s\n' "${candidates[@]}"
+              exit 1
+            fi
+            cp -a "${candidates[0]}/." openCAPWAP-master/
+          elif [ -f openCAPWAP-master/ACMainLoop.c ]; then
+            echo "[OK] 仓库里已有源码目录，直接使用"
+          else
+            echo "[FAIL] 既没有 $SOURCE_ZIP，也没有 openCAPWAP-master/ACMainLoop.c"
+            exit 1
+          fi
 
           test -f openCAPWAP-master/Makefile
-          test -f openCAPWAP-master/ACMainLoop.c
+          test -f openCAPWAP-master/CWProtocol.h
+          test -f openCAPWAP-master/tools/check_capwap_enum.py
+          echo "[OK] 源码就绪：$(ls openCAPWAP-master/*.c | wc -l) 个 .c"
 
-          echo "[OK] AC source extracted from: $SRC_DIR"
+      - name: build-ac
+        run: |
+          set -euo pipefail
+          export STAGING_DIR="$SDK_DIR/staging_dir"
+          export PATH="$STAGING_DIR/$TOOLCHAIN/bin:$PATH"
+
+          cd openCAPWAP-master
+          make clean >/dev/null 2>&1 || true
+
+          make AC -j"$(nproc)" \
+            CC="${CROSS}gcc" \
+            CAPWAP_RFC_ENUM=${{ matrix.rfc }} \
+CAPWAP_ENUM_EXPECTED=auto \
+            CFLAGS="-Os -fcommon -fgnu89-inline -D_GNU_SOURCE -DCW_AC_ONLY_BUILD -DCW_AC_NO_TAP -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common -I/usr/include/libnl3" \
+            LDFLAGS="-lpthread -ldl"
+
+          test -f AC
+
+      - name: verify
+        run: |
+          set -euo pipefail
+          export STAGING_DIR="$SDK_DIR/staging_dir"
+          export PATH="$STAGING_DIR/$TOOLCHAIN/bin:$PATH"
+
+          cd openCAPWAP-master
+          OUT="capwap-ac-rfc${{ matrix.rfc }}"
+          "${CROSS}strip" --strip-unneeded AC -o "$OUT"
+
+          echo "--- file ---"
+          ls -l AC "$OUT"
+          echo "--- header ---"
+          "${CROSS}readelf" -h "$OUT" | grep -E 'Class|Data|Machine'
+          echo "--- needed ---"
+          "${CROSS}readelf" -d "$OUT" | grep NEEDED || echo "(none besides libc)"
+          echo "--- hash ---"
+          sha256sum "$OUT"
+
+          "${CROSS}readelf" -h "$OUT" | grep -q 'ELF32'
+          "${CROSS}readelf" -h "$OUT" | grep -q 'MIPS'
+"${CROSS}readelf" -h "$OUT" | grep -qi 'little endian'
+
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: capwap-ac-rfc${{ matrix.rfc }}
+          path: openCAPWAP-master/capwap-ac-rfc${{ matrix.rfc }}
+          if-no-files-found: error
+
+  build-rust-helper:
+    name: build-rust-helper
+    runs-on: ubuntu-22.04
+    if: ${{ hashFiles('a200g-ap-reconnectd/Cargo.toml') != '' }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential zstd wget ca-certificates
+
+      - name: fetch-sdk
+        run: |
+          set -euo pipefail
+          if [ ! -s /opt/sdk.tar.zst ]; then
+            wget -q --tries=3 --timeout=300 "$SDK_URL" -O /opt/sdk.tar.zst
+          fi
+          sudo rm -rf "$SDK_DIR"
+          sudo mkdir -p "$SDK_DIR"
+          sudo tar --zstd -xf /opt/sdk.tar.zst -C "$SDK_DIR" --strip-components=1
+test -d "$SDK_DIR/staging_dir/$TOOLCHAIN"
+
+      - name: rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add mipsel-unknown-linux-musl
+
+      - name: cargo-build
+        env:
+          STAGING_DIR: /opt/sdk/staging_dir
+          CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER: /opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin/mipsel-openwrt-linux-musl-gcc
+          CC_mipsel_unknown_linux_musl: /opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin/mipsel-openwrt-linux-musl-gcc
+        run: |
+          set -euo pipefail
+          cd a200g-ap-reconnectd
+          cargo build --release --target mipsel-unknown-linux-musl
+          BIN="target/mipsel-unknown-linux-musl/release/a200g-ap-reconnectd"
+          test -f "$BIN"
+          ls -l "$BIN"
+          sha256sum "$BIN"
+          cp "$BIN" ./a200g-ap-reconnectd-mipsel
+
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: a200g-ap-reconnectd-mipsel
+          path: a200g-ap-reconnectd/a200g-ap-reconnectd-mipsel
+          if-no-files-found: error
