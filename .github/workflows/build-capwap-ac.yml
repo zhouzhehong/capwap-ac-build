@@ -387,16 +387,15 @@ jobs:
           export PATH="$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH"
           cd openCAPWAP-master
 
-          # The normal AC source hard-codes /var/log/ac.log.txt and opens it
-          # with "w". Redirect only this diagnostic build to /tmp so it cannot
-          # truncate the user's production log. This edited tree is ephemeral;
-          # the canonical source archive is packaged from CAPWAP_ARCHIVE_SOURCE.
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          p = Path("CWAC.h")
-          s = p.read_text(encoding="utf-8")
-          pattern = r'(?m)^#define[ \\t]+AC_LOG_FILE_NAME[ \\t]+"[^"]+"[ \\t]*          cp Makefile "$TRACE_MAKE"
+          # The original source truncates /var/log/ac.log.txt on startup.
+          # Redirect only this ephemeral diagnostic build to /tmp.
+          grep -Eq '^#define[[:space:]]+AC_LOG_FILE_NAME[[:space:]]+"' CWAC.h
+          sed -i -E 's|^#define[[:space:]]+AC_LOG_FILE_NAME[[:space:]]+".*"$|#define AC_LOG_FILE_NAME "/tmp/a200g-free-trace-ac.log"|' CWAC.h
+          grep -Fq '#define AC_LOG_FILE_NAME "/tmp/a200g-free-trace-ac.log"' CWAC.h
+          echo "PASS: diagnostic AC log redirected to /tmp/a200g-free-trace-ac.log"
+
+          TRACE_MAKE="$RUNNER_TEMP/Makefile.trace"
+          cp Makefile "$TRACE_MAKE"
           printf '\nAC_OBJS += %s/ACFreeTrace.o\n' "$RUNNER_TEMP" >> "$TRACE_MAKE"
 
           # Clean normal objects first; the regular RFC0/RFC1 release ELF files
@@ -416,7 +415,7 @@ jobs:
           cp AC ../capwap-ac-rfc0-free-trace
           cd ..
           readelf -h capwap-ac-rfc0-free-trace | grep -E "Class|Data|Type|Machine"
-          readelf -S capwap-ac-rfc0-free-trace | grep -E "\.debug_(info|line)"
+          readelf -S capwap-ac-rfc0-free-trace | grep -E "\\.debug_(info|line)"
           sha256sum capwap-ac-rfc0-free-trace
 
       - name: verify
