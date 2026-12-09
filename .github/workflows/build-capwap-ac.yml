@@ -227,7 +227,7 @@ jobs:
           python3 tools/check_a200g_autodiscovery.py
           python3 tools/check_capwap_enum.py --expect-mode 0
           bash tests/run_control_header_h3c_sequence.sh
-          cc -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common \
+          cc -D_GNU_SOURCE -I. -I/usr/include/libnl3 -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common \
             -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer \
             tests/test_protocol_message_free_macro.c -o "$RUNNER_TEMP/test_protocol_message_free_macro"
           ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
