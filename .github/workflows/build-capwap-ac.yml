@@ -1,5 +1,8 @@
 name: capwap-build
 
+permissions:
+  contents: write
+
 on:
   workflow_dispatch:
   push:
@@ -37,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential zstd unzip wget python3 ca-certificates libssl-dev libnl-3-dev libnl-genl-3-dev
+          sudo apt-get install -y --no-install-recommends build-essential zstd unzip zip wget python3 ca-certificates libssl-dev libnl-3-dev libnl-genl-3-dev
 
       - name: sdk
         shell: bash
@@ -110,6 +113,8 @@ jobs:
             exit 1
           fi
 
+          echo "CAPWAP_ARCHIVE_SOURCE=$SRC_DIR" >> "$GITHUB_ENV"
+
           if [ "$SRC_DIR" != "openCAPWAP-master" ]
           then
             rm -rf openCAPWAP-master
@@ -121,6 +126,108 @@ jobs:
           test -f openCAPWAP-master/CWProtocol.h
           test -f openCAPWAP-master/tools/check_capwap_enum.py
           echo "OK: sources ready, $(ls openCAPWAP-master/*.c | wc -l) c files"
+
+      - name: audit-configure-heap-fix-and-regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          test -f "$SRC/CWProtocol.h"
+          test -f "$SRC/CWProtocol.c"
+          python3 - "$SRC" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          root = Path(sys.argv[1])
+          hp = root / "CWProtocol.h"
+          cp = root / "CWProtocol.c"
+          h = hp.read_text(encoding="utf-8")
+          c = cp.read_text(encoding="utf-8")
+
+          start = h.find("#define CW_FREE_PROTOCOL_MESSAGE(mess)")
+          if start < 0:
+              start = h.find("#define\t\tCW_FREE_PROTOCOL_MESSAGE(mess)")
+          if start < 0:
+              raise SystemExit("FAIL: production CW_FREE_PROTOCOL_MESSAGE macro not found")
+          end = h.find("\n#define", start + 8)
+          if end < 0:
+              raise SystemExit("FAIL: cannot delimit production cleanup macro")
+          block = h[start:end]
+          if "do {" not in block or "while (0)" not in block:
+              old = re.search(
+                  r"(?ms)^#define[ \t]+CW_FREE_PROTOCOL_MESSAGE\(mess\)[^\n]*\\\n"
+                  r"[ \t]*CW_FREE_OBJECT\(\(\(mess\)\.msg\)\);[ \t]*\\\n"
+                  r"[ \t]*\(mess\)\.offset[ \t]*=[ \t]*0;",
+                  h,
+              )
+              if not old:
+                  raise SystemExit("FAIL: cleanup macro has an unknown form; refusing blind edit")
+              fixed = (
+                  "#define CW_FREE_PROTOCOL_MESSAGE(mess) \\\n"
+                  "    do { \\\n"
+                  "        CW_FREE_OBJECT(((mess).msg)); \\\n"
+                  "        (mess).offset = 0; \\\n"
+                  "    } while (0)"
+              )
+              h = h[:old.start()] + fixed + h[old.end():]
+              hp.write_text(h, encoding="utf-8", newline="\n")
+              print("PATCHED: production cleanup macro is now a single do/while statement")
+          else:
+              print("PASS: production cleanup macro already is a single do/while statement")
+
+          loop = re.compile(
+              r"for\s*\(\s*i\s*=\s*0\s*;\s*i\s*<\s*count\s*;\s*\+\+i\s*\)"
+              r"\s*CW_FREE_PROTOCOL_MESSAGE\(\(\*packets\)\[i\]\)\s*;"
+          )
+          if loop.search(c):
+              c = loop.sub(
+                  "for (i = 0; i < count; ++i) {\n"
+                  "        CW_FREE_PROTOCOL_MESSAGE((*packets)[i]);\n"
+                  "    }",
+                  c,
+                  count=1,
+              )
+              cp.write_text(c, encoding="utf-8", newline="\n")
+              print("PATCHED: assembled-packet cleanup loop now has explicit braces")
+          elif re.search(
+              r"for\s*\(\s*i\s*=\s*0\s*;\s*i\s*<\s*count\s*;\s*\+\+i\s*\)\s*"
+              r"\{[^}]*CW_FREE_PROTOCOL_MESSAGE\(\(\*packets\)\[i\]\)[^}]*\}",
+              c,
+              re.S,
+          ):
+              print("PASS: assembled-packet cleanup loop already has explicit braces")
+          else:
+              raise SystemExit("FAIL: assembled-packet cleanup loop has an unknown form")
+
+          h = hp.read_text(encoding="utf-8")
+          c = cp.read_text(encoding="utf-8")
+          start = h.find("#define CW_FREE_PROTOCOL_MESSAGE(mess)")
+          if start < 0:
+              start = h.find("#define\t\tCW_FREE_PROTOCOL_MESSAGE(mess)")
+          end = h.find("\n#define", start + 8)
+          block = h[start:end]
+          assert "do {" in block and "while (0)" in block
+          assert re.search(
+              r"for\s*\(\s*i\s*=\s*0\s*;\s*i\s*<\s*count\s*;\s*\+\+i\s*\)\s*"
+              r"\{[^}]*CW_FREE_PROTOCOL_MESSAGE\(\(\*packets\)\[i\]\)[^}]*\}",
+              c,
+              re.S,
+          )
+          print("PASS: production Configure cleanup source invariants")
+          PY
+
+          cd openCAPWAP-master
+          python3 tools/check_a200g_integration.py
+          python3 tests/check_a200g_run_entry_wlan.py
+          python3 tools/check_a200g_rtk_batch_layout.py
+          python3 tools/check_a200g_autodiscovery.py
+          python3 tools/check_capwap_enum.py --expect-mode 0
+          bash tests/run_control_header_h3c_sequence.sh
+          cc -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer \
+            tests/test_protocol_message_free_macro.c -o "$RUNNER_TEMP/test_protocol_message_free_macro"
+          ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+            "$RUNNER_TEMP/test_protocol_message_free_macro"
 
       - name: openssl-headers
         shell: bash
@@ -207,52 +314,44 @@ jobs:
           path: capwap-ac-rfc1
           if-no-files-found: error
 
-  build-rust-helper:
-    name: build-rust-helper
-    runs-on: ubuntu-22.04
-    steps:
-      - name: checkout
-        uses: actions/checkout@v4
-
-      - name: deps
+      - name: replace-audited-source-archive
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential zstd wget ca-certificates
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          test -f "$SRC/CWProtocol.h"
+          mkdir -p "$SRC/docs"
+          cat > "$SRC/docs/A200G_CONFIGURE_RESPONSE_HEAP_FIX_20261209.md" <<'EOF'
+          # A200G Configure cleanup heap-overflow repair
 
-      - name: build-helper
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ ! -f a200g-ap-reconnectd/Cargo.toml ]; then
-            echo "skip: a200g-ap-reconnectd/Cargo.toml not found"
-            exit 0
+          This source bundle retains the integrated WLAN AutoDispatch + Rust reconnect source tree as its baseline. The archive is audited in GitHub Actions before replacement.
+
+          The repair makes CW_FREE_PROTOCOL_MESSAGE a single do/while statement and braces the CWFreeAssembledPackets cleanup loop. This prevents the macro's offset-reset statement from executing once after the loop and writing to packets[count].
+
+          The action runs the production-source invariant check, static integration/RFC0/WLAN checks, the H3C control-header ASan/UBSan test, and the message-free ASan/UBSan regression. The same run performs the repository's MIPS mipsel_24kc builds for RFC0 and RFC1 before updating this archive.
+
+          Validation boundary: successful host regression and MIPS build do not prove that a particular historical live-device SIGSEGV took this exact call path. Physical A200G Configure/Change State, Type 65009 reassembly, SSID application, WLAN client association, DHCP, and Internet validation remain separate real-device tests.
+          EOF
+
+          TMP_ZIP="$RUNNER_TEMP/openCAPWAP-master-source.zip"
+          rm -f "$TMP_ZIP"
+          cd "$(dirname "$SRC")"
+          zip -X -qr "$TMP_ZIP" "$(basename "$SRC")"
+          cd "$GITHUB_WORKSPACE"
+          unzip -t "$TMP_ZIP"
+          SHA="$(sha256sum "$TMP_ZIP" | awk '{print $1}')"
+          echo "Replacement archive SHA-256: $SHA"
+          cp "$TMP_ZIP" openCAPWAP-master-source.zip
+          printf '%s  %s\n' "$SHA" "openCAPWAP-master-source.zip" > openCAPWAP-master-source.zip.sha256
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add openCAPWAP-master-source.zip openCAPWAP-master-source.zip.sha256
+          if git diff --cached --quiet; then
+            echo "Source archive already matches the audited package; no replacement commit needed."
+          else
+            git commit -m "Replace source archive with audited A200G heap-fix bundle [skip ci]"
+            git push origin HEAD:main
+            echo "Committed audited replacement archive."
           fi
-          SDK_URL="https://downloads.immortalwrt.org/releases/25.12.2/targets/ramips/mt76x8/immortalwrt-sdk-25.12.2-ramips-mt76x8_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
-          wget -q --tries=3 --timeout=300 "$SDK_URL" -O "$RUNNER_TEMP/sdk.tar.zst"
-          sudo rm -rf /opt/sdk
-          sudo mkdir -p /opt/sdk
-          sudo tar --zstd -xf "$RUNNER_TEMP/sdk.tar.zst" -C /opt/sdk --strip-components=1
-          GCC="/opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin/mipsel-openwrt-linux-musl-gcc"
-          test -x "$GCC"
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          rustup target add mipsel-unknown-linux-musl
-          cd a200g-ap-reconnectd
-          export CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER="$GCC"
-          export CC_mipsel_unknown_linux_musl="$GCC"
-          cargo build --release --target mipsel-unknown-linux-musl
-          BIN="target/mipsel-unknown-linux-musl/release/a200g-ap-reconnectd"
-          test -f "$BIN"
-          ls -l "$BIN"
-          sha256sum "$BIN"
-          cp "$BIN" ../a200g-ap-reconnectd-mipsel
-          readelf -h "$BIN" | grep -E "Class|Machine"
 
-      - name: upload-helper
-        uses: actions/upload-artifact@v4
-        with:
-          name: a200g-ap-reconnectd-mipsel
-          path: a200g-ap-reconnectd-mipsel
-          if-no-files-found: warn
