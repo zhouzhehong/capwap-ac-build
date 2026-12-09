@@ -14,6 +14,24 @@ jobs:
       - name: checkout
         uses: actions/checkout@v4
 
+      - name: inspect
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "GITHUB_SHA=${GITHUB_SHA}"
+          echo "GITHUB_REF=${GITHUB_REF}"
+          pwd
+          echo "--- root ---"
+          ls -la
+          echo "--- archives depth2 ---"
+          find . -maxdepth 2 -type f \( -iname "*.zip" -o -iname "*.7z" -o -iname "*.tar*" \) -not -path "./.git/*" -exec ls -l {} \;
+          echo "--- gitignore ---"
+          cat .gitignore 2>/dev/null || echo "(none)"
+          echo "--- gitattributes ---"
+          cat .gitattributes 2>/dev/null || echo "(none)"
+          echo "--- git ls-files head ---"
+          git ls-files | head -60
+
       - name: deps
         shell: bash
         run: |
@@ -39,28 +57,70 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          SRC_ZIP="openCAPWAP-A200G-WLAN-AutoDispatch-and-Rust-Reconnect-20261209.zip"
-          rm -rf .capwap-unpack openCAPWAP-master
+          SRC_DIR=""
+          rm -rf .capwap-unpack
           mkdir -p .capwap-unpack
-          if [ -f "$SRC_ZIP" ]; then
-            unzip -q "$SRC_ZIP" -d .capwap-unpack
-            mapfile -t candidates < <(find .capwap-unpack -type f -name ACMainLoop.c -printf '%h\n' | sort -u)
-            if [ "${#candidates[@]}" -ne 1 ]; then
-              echo "FAIL: ACMainLoop.c dir count is ${#candidates[@]}, expected 1"
-              printf '%s\n' "${candidates[@]}"
-              exit 1
-            fi
-            cp -a "${candidates[0]}/." openCAPWAP-master/
-          elif [ -f openCAPWAP-master/ACMainLoop.c ]; then
-            echo "OK: source tree already in repo"
+
+          if [ -f openCAPWAP-master/ACMainLoop.c ]; then
+            SRC_DIR="openCAPWAP-master"
+            echo "OK: repo already has openCAPWAP-master"
           else
-            echo "FAIL: no source zip and no openCAPWAP-master/ACMainLoop.c"
+            mapfile -t zips < <(find . -maxdepth 2 -type f -iname "*.zip" -not -path "./.git/*" | sort)
+            echo "zip candidates: ${#zips[@]}"
+            printf '%s\n' "${zips[@]}"
+            for z in "${zips[@]}"
+            do
+              echo "----- try $z -----"
+              rm -rf .capwap-unpack
+              mkdir -p .capwap-unpack
+              if ! unzip -q -o "$z" -d .capwap-unpack
+              then
+                echo "unzip failed: $z"
+                continue
+              fi
+              mapfile -t hits < <(find .capwap-unpack -type f -name ACMainLoop.c -printf '%h\n' | sort -u)
+              echo "ACMainLoop.c dirs in $z = ${#hits[@]}"
+              printf '%s\n' "${hits[@]}"
+              if [ "${#hits[@]}" -eq 1 ]
+              then
+                SRC_DIR="${hits[0]}"
+                echo "OK: source taken from $z"
+                break
+              fi
+            done
+          fi
+
+          if [ -z "$SRC_DIR" ]
+          then
+            mapfile -t hits < <(find . -type f -name ACMainLoop.c -not -path "./.git/*" -not -path "./.capwap-unpack/*" -printf '%h\n' | sort -u)
+            if [ "${#hits[@]}" -eq 1 ]
+            then
+              SRC_DIR="${hits[0]}"
+              echo "OK: using in-repo tree $SRC_DIR"
+            fi
+          fi
+
+          if [ -z "$SRC_DIR" ]
+          then
+            echo "FAIL: no usable AC source in repo"
+            echo "--- repo root ---"
+            ls -la
+            echo "--- zips found ---"
+            find . -maxdepth 2 -type f -iname "*.zip" -not -path "./.git/*" -print
             exit 1
           fi
+
+          if [ "$SRC_DIR" != "openCAPWAP-master" ]
+          then
+            rm -rf openCAPWAP-master
+            mkdir -p openCAPWAP-master
+            cp -a "$SRC_DIR/." openCAPWAP-master/
+          fi
+
           test -f openCAPWAP-master/Makefile
           test -f openCAPWAP-master/CWProtocol.h
           test -f openCAPWAP-master/tools/check_capwap_enum.py
-          echo "OK: sources ready"
+          echo "OK: sources ready, $(ls openCAPWAP-master/*.c | wc -l) c files"
 
       - name: build-ac
         shell: bash
