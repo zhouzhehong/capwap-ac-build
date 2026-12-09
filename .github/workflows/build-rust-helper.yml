@@ -1,0 +1,57 @@
+name: build-rust-helper
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-rust-helper:
+    name: build-rust-helper
+    runs-on: ubuntu-22.04
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: deps
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential zstd wget ca-certificates
+
+      - name: build-helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f a200g-ap-reconnectd/Cargo.toml ]; then
+            echo "skip: no crate"
+            exit 0
+          fi
+          SDK_URL="https://downloads.immortalwrt.org/releases/25.12.2/targets/ramips/mt76x8/immortalwrt-sdk-25.12.2-ramips-mt76x8_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
+          wget -q --tries=3 --timeout=300 "$SDK_URL" -O "$RUNNER_TEMP/sdk.tar.zst"
+          sudo rm -rf /opt/sdk
+          sudo mkdir -p /opt/sdk
+          sudo tar --zstd -xf "$RUNNER_TEMP/sdk.tar.zst" -C /opt/sdk --strip-components=1
+          GCC="/opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin/mipsel-openwrt-linux-musl-gcc"
+          test -x "$GCC"
+          rustup toolchain install nightly --profile minimal --component rust-src
+          rustup default nightly
+          cd a200g-ap-reconnectd
+          export CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER="$GCC"
+          export CC_mipsel_unknown_linux_musl="$GCC"
+          cargo build --release -Z build-std=std,panic_abort --target mipsel-unknown-linux-musl
+          BIN="target/mipsel-unknown-linux-musl/release/a200g-ap-reconnectd"
+          test -f "$BIN"
+          ls -l "$BIN"
+          sha256sum "$BIN"
+          cp "$BIN" ../a200g-ap-reconnectd-mipsel
+          readelf -h "$BIN" | grep -E "Class|Machine"
+
+      - name: upload-helper
+        uses: actions/upload-artifact@v4
+        with:
+          name: a200g-ap-reconnectd-mipsel
+          path: a200g-ap-reconnectd-mipsel
+          if-no-files-found: error
