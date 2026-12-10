@@ -407,13 +407,23 @@ jobs:
 
           vendor = root / "ACRtkVendor.c"
           s = vendor.read_text(encoding="utf-8")
-          old = "#define RTK_RADIO_CHANNEL     0x014U\\n#define RTK_RADIO_FORCE_SEC   0x018U"
-          new = "#define RTK_RADIO_CHANNEL     0x014U\\n/*\\n * A200G radio+0x18 semantics are not proven. H100 uses its corresponding\\n * template word for keepalive; do not transfer that meaning to A200G.\\n * Preserve the existing wire value zero until A200G-specific evidence exists.\\n */\\n#define RTK_RADIO_WORD_18_UNVERIFIED 0x018U"
-          if old in s:
-              s = s.replace(old, new, 1)
-              s = s.replace("radioBase + RTK_RADIO_FORCE_SEC, 0U", "radioBase + RTK_RADIO_WORD_18_UNVERIFIED, 0U", 1)
+          import re
+          macro = re.search(r"(?m)^#define\\s+RTK_RADIO_FORCE_SEC\\s+0x018U\\s*$", s)
+          if macro:
+              s = s[:macro.start()] + (
+                  "/*\\n"
+                  " * A200G radio+0x18 semantics are not proven. H100 uses its corresponding\\n"
+                  " * template word for keepalive; do not transfer that meaning to A200G.\\n"
+                  " * Preserve the existing wire value zero until A200G-specific evidence exists.\\n"
+                  " */\\n"
+                  "#define RTK_RADIO_WORD_18_UNVERIFIED 0x018U"
+              ) + s[macro.end():]
+              s = s.replace("radioBase + RTK_RADIO_FORCE_SEC, 0U",
+                            "radioBase + RTK_RADIO_WORD_18_UNVERIFIED, 0U", 1)
           elif "RTK_RADIO_WORD_18_UNVERIFIED" not in s or "RTK_RADIO_FORCE_SEC" in s:
-              raise SystemExit("FAIL: unexpected Run56 ACRtkVendor.c baseline")
+              raise SystemExit("FAIL: unexpected Run56 ACRtkVendor.c radio+0x18 field")
+          if not re.search(r"(?m)^#define\\s+RTK_RADIO_WORD_18_UNVERIFIED\\s+0x018U\\s*$", s):
+              raise SystemExit("FAIL: radio+0x18 field offset changed unexpectedly")
           vendor.write_text(s, encoding="utf-8", newline="\\n")
 
           checker = root / "tools/check_a200g_rtk_batch_layout.py"
