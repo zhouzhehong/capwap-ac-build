@@ -337,6 +337,230 @@ jobs:
           grep -Fq 'tests/run_a200g_rtk_peer_gate.sh' "$SRC/.github/workflows/a200g-static-checks.yml"
           echo "PASS: exact RF/slot/peer-gate source markers"
 
+      - name: apply-run55-pre-send-peer-reservation
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          PATCH_B64="$RUNNER_TEMP/run55-peer-gate.patch.gz.b64"
+          PATCH_FILE="$RUNNER_TEMP/run55-peer-gate.patch"
+          cp tools/run55-peer-gate-reservation.patch.gz.b64 "$PATCH_B64"
+          test -s "$PATCH_B64"
+          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
+          test -s "$PATCH_FILE"
+          echo "Run55 source patch SHA-256:"
+          echo "7e154f21333a95c203f576c19fccbd4d06edce7ec4e6279562f72262a98dde3d  $PATCH_FILE" | sha256sum -c -
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
+            echo "PATCHED: reserve each AP peer before first WLAN batch send"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            echo "PASS: Run55 peer reservation patch already fully present"
+          else
+            echo "FAIL: source is not the exact Run54 tree or a fully patched Run55 tree"
+            exit 1
+          fi
+          grep -Fq 'A200GRtkPeerGateTryReserve' "$SRC/ACRtkVendor.c"
+          grep -Fq 'A200GRtkPeerGateMarkSendAttempted' "$SRC/ACRtkVendor.c"
+          grep -Fq 'A200GRtkPeerGateReleaseUnsent' "$SRC/ACRtkVendor.c"
+          grep -Fq 'pthread_mutex_t g_peerGateMutex' "$SRC/A200GRtkPeerGate.c"
+          grep -Fq '32 concurrent' "$SRC/tests/test_a200g_rtk_peer_gate.c" || \
+            grep -Fq '32-thread' "$SRC/tests/test_a200g_rtk_peer_gate.c" || \
+            grep -Fq 'CONCURRENT_THREADS' "$SRC/tests/test_a200g_rtk_peer_gate.c"
+          echo "PASS: Run55 reserve-before-send source markers verified"
+
+      - name: apply-run56-a200g-fdf1-broadcast-wire-encoding
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          PATCH_B64="$RUNNER_TEMP/run56-a200g-broadcast-field.patch.gz.b64"
+          PATCH_FILE="$RUNNER_TEMP/run56-a200g-broadcast-field.patch"
+          cp tools/run56-a200g-broadcast-field.patch.gz.b64 "$PATCH_B64"
+          test "$(wc -c < "$PATCH_B64")" -eq 5984
+          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
+          test -s "$PATCH_FILE"
+          echo "Run56 source patch SHA-256:"
+          echo "0166803d7edb2b6e05a6241d0a294c6bf3558abaa7713f8ce2d6dcb5bee59c0f  $PATCH_FILE" | sha256sum -c -
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
+            echo "PATCHED: invert AP-native broadcast flag for A200G FDF1 wire encoding"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            echo "PASS: Run56 broadcast wire fix already fully applied"
+          else
+            echo "FAIL: Run56 patch does not match the exact Run55 source tree"
+            exit 1
+          fi
+          grep -Fq 'CWRtkWlanBroadcastToWireValue(entry->broadcast)' "$SRC/ACRtkVendor.c"
+          grep -Fq 'return nativeValue == 0 ? 1U : 0U;' "$SRC/ACRtkWlanFields.h"
+          test -s "$SRC/tests/run_a200g_rtk_wlan_fields.sh"
+          echo "PASS: Run56 production serializer and regression assets verified"
+
+      - name: apply-run57-h100-fdf1-outbound-audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          python3 - "$SRC" <<'PY'
+          from pathlib import Path
+          import sys
+          root = Path(sys.argv[1])
+          nl = chr(10)
+
+          vendor = root / "ACRtkVendor.c"
+          source = vendor.read_text(encoding="utf-8")
+          lines = source.splitlines()
+          ix = next((i for i, line in enumerate(lines)
+                     if line.lstrip().startswith("#define RTK_RADIO_FORCE_SEC")), None)
+          if ix is not None:
+              parts = lines[ix].split()
+              if len(parts) < 3 or parts[-1] not in ("0x018U", "0x018", "24U", "24"):
+                  raise SystemExit("FAIL: unexpected A200G radio+0x18 numeric value: " + repr(lines[ix]))
+              lines[ix:ix+1] = [
+                  "/*",
+                  " * A200G radio+0x18 semantics are not proven. H100 uses its corresponding template word for keepalive.",
+                  " * Do not transfer that model-specific meaning to A200G; preserve wire value zero.",
+                  " */",
+                  "#define RTK_RADIO_WORD_18_UNVERIFIED 0x018U",
+              ]
+              source = nl.join(lines) + nl
+              old_use = "radioBase + RTK_RADIO_FORCE_SEC, 0U"
+              if old_use not in source:
+                  raise SystemExit("FAIL: production radio+0x18 write site not found")
+              source = source.replace(old_use, "radioBase + RTK_RADIO_WORD_18_UNVERIFIED, 0U", 1)
+          elif "RTK_RADIO_WORD_18_UNVERIFIED" not in source or "RTK_RADIO_FORCE_SEC" in source:
+              raise SystemExit("FAIL: unexpected Run56 ACRtkVendor.c radio+0x18 field")
+          vendor.write_text(source, encoding="utf-8")
+
+          checker = root / "tools/check_a200g_rtk_batch_layout.py"
+          c = checker.read_text(encoding="utf-8")
+          anchor = 'assert payload_len + 4 > 1500, "the native TLV must use CAPWAP fragmentation on Ethernet MTU"' + nl
+          extra_lines = [
+              'assert define(header, "CW_MSG_ELEMENT_RTK_WLAN_BATCH_CW_TYPE") == 65009',
+              'assert "RTK_RADIO_WORD_18_UNVERIFIED" in source',
+              'assert "RTK_RADIO_FORCE_SEC" not in source',
+              'assert "radioBase + RTK_RADIO_WORD_18_UNVERIFIED, 0U" in source',
+              'assert "H100 uses its corresponding template word for keepalive" in source',
+          ]
+          extra = nl.join(extra_lines) + nl
+          if extra not in c:
+              if anchor not in c:
+                  raise SystemExit("FAIL: missing Run56 checker anchor")
+              c = c.replace(anchor, anchor + extra, 1)
+              protocol_anchor = (
+                  'protocol = (ROOT / "CWProtocol.c").read_text(errors="replace")' + nl +
+                  'runstate = (ROOT / "ACRunState.c").read_text(errors="replace")' + nl
+              )
+              protocol_add = nl.join([
+                  'assert "val = htons(val);" in protocol',
+                  'elem = protocol[protocol.index("CWBool CWAssembleMsgElem("):]',
+                  'assert elem.index("CWProtocolStore16(&completeMsg, type)") < elem.index("CWProtocolStore16(&completeMsg, msgPtr->offset)") < elem.index("CWProtocolStoreMessage(&completeMsg, msgPtr)")',
+                  'assert "CW_MSG_TYPE_VALUE_CONFIGURE_UPDATE_REQUEST" in runstate',
+              ]) + nl
+              if protocol_anchor not in c:
+                  raise SystemExit("FAIL: missing protocol checker anchor")
+              c = c.replace(protocol_anchor, protocol_anchor + protocol_add, 1)
+          checker.write_text(c, encoding="utf-8")
+
+          report = root / "docs/A200G_H100_FDF1_PACKET_AUDIT_20261210.md"
+          report.parent.mkdir(parents=True, exist_ok=True)
+          if not report.exists():
+              rows = [
+                  "# A200G / H100 FDF1 outbound audit",
+                  "",
+                  "Static disassembly/source comparison; not live pcap or physical AP validation.",
+                  "",
+                  "H100 outbound: 0x448D84 -> 0x454CEC builds the 0x1488 WLAN batch and posts event 0x0E; worker 0x40AD9C -> 0x40C5B4 passes FDF1 and payload context to 0x429018; FDF1 dispatch 0x42A33C -> 0x43FD28 -> 0x43AD4C/0x43A804 constructs the TLV; 0x42E14C queues it; 0x42E040 -> 0x42DDB0 -> 0x4394F8 -> sendto() sends through the session UDP socket.",
+                  "",
+                  "FDF1 prefix: FD F1 14 88; type 0xFDF1; body 0x1488 = 5256 bytes; TLV total 0x148C = 5260 bytes. Internal queue operation 8 is not the CAPWAP outer message type. This is static send-path evidence, not a live pcap.",
+                  "",
+                  "A200G receiver: two radio blocks, stride 0xA44; eight slots per radio from +0x20, slot stride 0x144; total payload 0x1488. Slot offsets: enable +0x04, SSID +0x29, isolate +0x4C, broadcast +0x50, station count +0x54, key type +0x5C, PSK format +0xB0, password +0xB8, charset +0xFC. AP inverts broadcast before its setter; Run56 wire inversion matches.",
+                  "",
+                  "Run56 AC uses 65009/FDF1, body 0x1488, htons() for TLV type/length and Configure Update Request with PMTU fragmentation.",
+                  "",
+                  "A200G radio+0x18 is not proven FORCE_SEC. H100 uses its corresponding template word for keepalive, which is not portable proof. Source now calls it RTK_RADIO_WORD_18_UNVERIFIED and preserves zero.",
+                  "",
+                  "No MIPS firmware runtime, no H100 live pcap, no Run55 field pcap available in this turn, and no AP push. rtk_enable=0; no AP settings, OID 0 or cm save changes.",
+              ]
+              report.write_text(nl.join(rows) + nl, encoding="utf-8")
+
+          old_report = root / "docs/H100_WLAN_DOWNLINK_RE_20261210.md"
+          if old_report.exists():
+              s = old_report.read_text(encoding="utf-8")
+              if "## 9. H100 FDF1 WLAN batch outbound chain closed" not in s:
+                  section = [
+                      "## 9. H100 FDF1 WLAN batch outbound chain closed",
+                      "",
+                      "This corrects the earlier statement that the final outbound chain was unresolved. 0x448D84 -> 0x454CEC builds the 0x1488 WLAN batch and posts event 0x0E; 0x40AD9C -> 0x40C5B4 passes FDF1 and payload context to 0x429018; 0x42A33C -> 0x43FD28 constructs the TLV; 0x42E14C queues it; 0x42E040 -> 0x42DDB0 -> 0x4394F8 -> sendto() sends through the session UDP socket.",
+                      "",
+                      "TLV prefix FD F1 14 88. Queue op 8 is internal, not the CAPWAP outer type. No live pcap was captured. See A200G_H100_FDF1_PACKET_AUDIT_20261210.md.",
+                  ]
+                  old_report.write_text(s + nl + nl + nl.join(section) + nl, encoding="utf-8")
+
+          ledger = root / "A200G_CANONICAL_REPAIR_LEDGER.md"
+          if ledger.exists():
+              s = ledger.read_text(encoding="utf-8")
+              if "### 25.6 H100 FDF1 outbound chain closed" not in s:
+                  section = [
+                      "### 25.6 H100 FDF1 outbound chain closed and radio+0x18 label corrected",
+                      "",
+                      "- H100 static path: 0x448D84 -> 0x454CEC -> event 0x0E worker -> 0x40C5B4 -> 0x429018 -> 0x42A33C -> 0x43FD28 -> 0x43AD4C/0x43A804 -> 0x42E14C -> 0x42DDB0 -> 0x4394F8 -> sendto().",
+                      "- FDF1 prefix FD F1 14 88; 5256-byte body; 5260-byte TLV. Internal queue op 8 is not outer type; static sendto path is not live pcap.",
+                      "- Run56 uses 65009/FDF1, 0x1488 body, htons() TLV header and Configure Update Request; A200G receiver geometry is 2 radios x 8 slots, strides 0xA44/0x144.",
+                      "- A200G radio+0x18 is not proven FORCE_SEC; H100 keepalive meaning is not transferable. Macro renamed RTK_RADIO_WORD_18_UNVERIFIED, value 0 retained.",
+                      "- No runtime firmware execution, live pcap, or AP push. rtk_enable=0; no AP configuration, OID 0 or cm save changes.",
+                  ]
+                  ledger.write_text(s + nl + nl + nl.join(section) + nl, encoding="utf-8")
+
+          print("PASS: Run57 H100 FDF1 audit applied")
+          PY
+          grep -Fq 'RTK_RADIO_WORD_18_UNVERIFIED' "$SRC/ACRtkVendor.c"
+          ! grep -Fq 'RTK_RADIO_FORCE_SEC' "$SRC/ACRtkVendor.c"
+          grep -Fq 'FD F1 14 88' "$SRC/docs/A200G_H100_FDF1_PACKET_AUDIT_20261210.md"
+          python3 "$SRC/tools/check_a200g_rtk_batch_layout.py"
+          echo "PASS: Run57 FDF1 wire invariants verified"
+
+      - name: apply-run58-peer-session-supersede
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          PATCH_B64="$GITHUB_WORKSPACE/tools/run58-peer-session-supersede.patch.gz.b64"
+          FULL_PATCH="$RUNNER_TEMP/run58-full.patch"
+          PATCH_FILE="$RUNNER_TEMP/run58-production-source.patch"
+          test "$(wc -c < "$PATCH_B64")" -eq 12401
+          base64 -d "$PATCH_B64" | gzip -dc > "$FULL_PATCH"
+          test -s "$FULL_PATCH"
+          echo "6d65d521ad129deb8c4563ff8f6132a2c06ebb9658699873b9d2dde2b8224e4e  $FULL_PATCH" | sha256sum -c -
+          python3 - "$FULL_PATCH" "$PATCH_FILE" <<'PY'
+          from pathlib import Path
+          import sys
+          raw = Path(sys.argv[1]).read_text(encoding="utf-8")
+          chunks = raw.split("diff --git ")
+          kept = []
+          removed = 0
+          for chunk in chunks:
+              if not chunk:
+                  continue
+              if chunk.startswith("a/A200G_CANONICAL_REPAIR_LEDGER.md "):
+                  removed += 1
+                  continue
+              kept.append("diff --git " + chunk)
+          if removed != 1:
+              raise SystemExit(f"FAIL: expected exactly one local-only canonical ledger diff, got {removed}")
+          Path(sys.argv[2]).write_text("".join(kept), encoding="utf-8")
+          PY
+          echo "01dc9ff89ec1739a2c4f9e0c1a377ef534e5a0e61f27e6a82192c748f8882ab8  $PATCH_FILE" | sha256sum -c -
+          if patch --batch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            patch --batch -s -p1 -d "$SRC" < "$PATCH_FILE"
+            echo "PATCHED: Run58 closes the stale same-AP WTP session in its owner worker"
+          else
+            echo "FAIL: Run58 production-source patch does not match the audited Run57 CI source"
+            exit 1
+          fi
+          bash "$SRC/tests/run_a200g_peer_session_supersede.sh"
+          python3 "$SRC/tests/check_a200g_peer_session_supersede.py"
+          echo "PASS: Run58 same-AP session handoff checks"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
@@ -443,6 +667,7 @@ jobs:
           bash tests/run_ac_process_lock.sh
           bash tests/test_capwap_ac_startup_migration.sh
           bash tests/run_a200g_rtk_peer_gate.sh
+          bash tests/run_a200g_rtk_wlan_fields.sh
           sh -n files/etc/init.d/capwap-ac
           sh -n tools/migrate_capwap_ac_startup.sh
           python3 tools/check_capwap_enum.py --expect-mode 0
