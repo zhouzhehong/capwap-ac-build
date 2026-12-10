@@ -159,15 +159,15 @@ jobs:
           configure = (root / "ACConfigureState.c").read_text(encoding="utf-8")
 
           macro = re.search(
-              r"(?ms)^#define[ \\t]+CW_FREE_PROTOCOL_MESSAGE\\(mess\\).*?(?=^#define|\\Z)",
+              r"(?ms)^#define[ \t]+CW_FREE_PROTOCOL_MESSAGE\(mess\).*?(?=^#define|\Z)",
               header,
           )
           if not macro or "do {" not in macro.group(0) or "while (0)" not in macro.group(0):
               raise SystemExit("FAIL: Run 51 baseline is missing the safe do/while free macro")
 
           loop = re.search(
-              r"for\\s*\\(\\s*i\\s*=\\s*0\\s*;\\s*i\\s*<\\s*count\\s*;\\s*\\+\\+i\\s*\\)\\s*"
-              r"\\{[^}]*CW_FREE_PROTOCOL_MESSAGE\\(\\(\\*packets\\)\\[i\\]\\)[^}]*\\}",
+              r"for\s*\(\s*i\s*=\s*0\s*;\s*i\s*<\s*count\s*;\s*\+\+i\s*\)\s*"
+              r"\{[^}]*CW_FREE_PROTOCOL_MESSAGE\(\(\*packets\)\[i\]\)[^}]*\}",
               protocol,
               re.S,
           )
