@@ -226,6 +226,29 @@ jobs:
           test -s "$SRC/A200GBootstrap.h"
           echo "PASS: worker, object list, and all four mandatory config values present"
 
+      - name: apply-a200g-bootstrap-telnet-return-trigger
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          PATCH="tools/a200g-bootstrap-run52-telnet-trigger.patch"
+          echo "Telnet-return trigger patch SHA-256:"
+          sha256sum "$PATCH"
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -s -p1 -d "$SRC" < "$PATCH"
+            echo "PATCHED: Telnet offline-to-online independently queues acinfo check"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+            echo "PASS: explicit Telnet-return trigger already present"
+          else
+            echo "FAIL: Telnet-return patch does not match the expected Run 52 source"
+            exit 1
+          fi
+          grep -Fq 'forceAcinfoCheckAfterTelnetUp = 1' "$SRC/A200GBootstrap.c"
+          grep -Fq 'Telnet returned after outage; checking runtime acinfo' "$SRC/A200GBootstrap.c"
+          grep -Fq 'fresh Echo must not suppress' "$SRC/tests/check_a200g_bootstrap_integration.py" || \
+            grep -Fq 'Telnet offline-to-online transition must independently queue' "$SRC/tests/check_a200g_bootstrap_integration.py"
+          echo "PASS: independent Telnet-return trigger verified"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
