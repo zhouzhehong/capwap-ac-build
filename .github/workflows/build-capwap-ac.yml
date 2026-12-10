@@ -1,5 +1,5 @@
 name: capwap-build
-run-name: A200G Run 52 embedded C Bootstrap worker on Run 51 baseline
+run-name: A200G Run 53 foreground procd single-instance startup repair on Run 52
 
 permissions:
   actions: read
@@ -249,6 +249,33 @@ jobs:
             grep -Fq 'Telnet offline-to-online transition must independently queue' "$SRC/tests/check_a200g_bootstrap_integration.py"
           echo "PASS: independent Telnet-return trigger verified"
 
+      - name: apply-ac-foreground-single-instance-startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          PATCH_B64="$RUNNER_TEMP/capwap-ac-foreground-single-instance.patch.gz.b64"
+          PATCH_FILE="$RUNNER_TEMP/capwap-ac-foreground-single-instance.patch"
+          cp tools/capwap-ac-foreground-single-instance.patch.gz.b64 "$PATCH_B64"
+          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
+          test -s "$PATCH_FILE"
+          echo "Run 53 startup patch SHA-256:"
+          sha256sum "$PATCH_FILE"
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
+            echo "PATCHED: foreground mode, singleton lock, procd service and migration tests"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            echo "PASS: Run 53 startup patch already present"
+          else
+            echo "FAIL: startup patch does not match audited Run 52 baseline"
+            exit 1
+          fi
+          grep -Fq 'strcmp(argv[1], "--foreground")' "$SRC/AC.c"
+          grep -Fq 'flock(fd, LOCK_EX | LOCK_NB)' "$SRC/ACProcessLock.c"
+          grep -Fq 'procd_set_param command "$AC_BIN" --foreground' "$SRC/files/etc/init.d/capwap-ac"
+          test -s "$SRC/tools/migrate_capwap_ac_startup.sh"
+          echo "PASS: startup source and deployment assets present"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
@@ -351,6 +378,11 @@ jobs:
           python3 tests/test_a200g_join_ownership.py
           python3 tests/check_a200g_bootstrap_integration.py
           bash tests/run_a200g_bootstrap_telnet.sh
+          python3 tools/check_ac_startup_integration.py
+          bash tests/run_ac_process_lock.sh
+          bash tests/test_capwap_ac_startup_migration.sh
+          sh -n files/etc/init.d/capwap-ac
+          sh -n tools/migrate_capwap_ac_startup.sh
           python3 tools/check_capwap_enum.py --expect-mode 0
           bash tests/run_control_header_h3c_sequence.sh
           python3 - "$SRC" "$RUNNER_TEMP/test_protocol_message_free_macro.c" <<'PY'
