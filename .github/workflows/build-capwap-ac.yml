@@ -392,7 +392,7 @@ jobs:
           fi
           grep -Fq 'CWRtkWlanBroadcastToWireValue(entry->broadcast)' "$SRC/ACRtkVendor.c"
           grep -Fq 'return nativeValue == 0 ? 1U : 0U;' "$SRC/ACRtkWlanFields.h"
-          test -x "$SRC/tests/run_a200g_rtk_wlan_fields.sh"
+          test -s "$SRC/tests/run_a200g_rtk_wlan_fields.sh"
           echo "PASS: Run56 production serializer and regression assets verified"
 
       - name: audit-configure-heap-fix-and-regressions
