@@ -404,82 +404,112 @@ jobs:
           from pathlib import Path
           import sys
           root = Path(sys.argv[1])
+          nl = chr(10)
 
           vendor = root / "ACRtkVendor.c"
-          s = vendor.read_text(encoding="utf-8")
-          import re
-          macro = re.search(r"(?m)^#define\\s+RTK_RADIO_FORCE_SEC\\s+0x018U\\s*$", s)
-          if macro:
-              s = s[:macro.start()] + (
-                  "/*\\n"
-                  " * A200G radio+0x18 semantics are not proven. H100 uses its corresponding\\n"
-                  " * template word for keepalive; do not transfer that meaning to A200G.\\n"
-                  " * Preserve the existing wire value zero until A200G-specific evidence exists.\\n"
-                  " */\\n"
-                  "#define RTK_RADIO_WORD_18_UNVERIFIED 0x018U"
-              ) + s[macro.end():]
-              s = s.replace("radioBase + RTK_RADIO_FORCE_SEC, 0U",
-                            "radioBase + RTK_RADIO_WORD_18_UNVERIFIED, 0U", 1)
-          elif "RTK_RADIO_WORD_18_UNVERIFIED" not in s or "RTK_RADIO_FORCE_SEC" in s:
+          source = vendor.read_text(encoding="utf-8")
+          lines = source.splitlines()
+          ix = next((i for i, line in enumerate(lines)
+                     if line.lstrip().startswith("#define RTK_RADIO_FORCE_SEC")), None)
+          if ix is not None:
+              parts = lines[ix].split()
+              if len(parts) < 3 or parts[-1] not in ("0x018U", "0x018", "24U", "24"):
+                  raise SystemExit("FAIL: unexpected A200G radio+0x18 numeric value: " + repr(lines[ix]))
+              lines[ix:ix+1] = [
+                  "/*",
+                  " * A200G radio+0x18 semantics are not proven. H100 uses its corresponding template word for keepalive.",
+                  " * Do not transfer that model-specific meaning to A200G; preserve wire value zero.",
+                  " */",
+                  "#define RTK_RADIO_WORD_18_UNVERIFIED 0x018U",
+              ]
+              source = nl.join(lines) + nl
+              old_use = "radioBase + RTK_RADIO_FORCE_SEC, 0U"
+              if old_use not in source:
+                  raise SystemExit("FAIL: production radio+0x18 write site not found")
+              source = source.replace(old_use, "radioBase + RTK_RADIO_WORD_18_UNVERIFIED, 0U", 1)
+          elif "RTK_RADIO_WORD_18_UNVERIFIED" not in source or "RTK_RADIO_FORCE_SEC" in source:
               raise SystemExit("FAIL: unexpected Run56 ACRtkVendor.c radio+0x18 field")
-          if not re.search(r"(?m)^#define\\s+RTK_RADIO_WORD_18_UNVERIFIED\\s+0x018U\\s*$", s):
-              raise SystemExit("FAIL: radio+0x18 field offset changed unexpectedly")
-          vendor.write_text(s, encoding="utf-8", newline="\\n")
+          vendor.write_text(source, encoding="utf-8")
 
           checker = root / "tools/check_a200g_rtk_batch_layout.py"
           c = checker.read_text(encoding="utf-8")
-          anchor = 'assert payload_len + 4 > 1500, "the native TLV must use CAPWAP fragmentation on Ethernet MTU"\\n'
-          extra = ('assert define(header, "CW_MSG_ELEMENT_RTK_WLAN_BATCH_CW_TYPE") == 65009\\n'
-                   'assert "RTK_RADIO_WORD_18_UNVERIFIED" in source\\n'
-                   'assert "RTK_RADIO_FORCE_SEC" not in source\\n'
-                   'assert "radioBase + RTK_RADIO_WORD_18_UNVERIFIED, 0U" in source\\n'
-                   'assert "H100 uses its corresponding" in source\\n')
+          anchor = 'assert payload_len + 4 > 1500, "the native TLV must use CAPWAP fragmentation on Ethernet MTU"' + nl
+          extra_lines = [
+              'assert define(header, "CW_MSG_ELEMENT_RTK_WLAN_BATCH_CW_TYPE") == 65009',
+              'assert "RTK_RADIO_WORD_18_UNVERIFIED" in source',
+              'assert "RTK_RADIO_FORCE_SEC" not in source',
+              'assert "radioBase + RTK_RADIO_WORD_18_UNVERIFIED, 0U" in source',
+              'assert "H100 uses its corresponding template word for keepalive" in source',
+          ]
+          extra = nl.join(extra_lines) + nl
           if extra not in c:
-              if anchor not in c: raise SystemExit("FAIL: missing Run56 checker anchor")
+              if anchor not in c:
+                  raise SystemExit("FAIL: missing Run56 checker anchor")
               c = c.replace(anchor, anchor + extra, 1)
-              pa = 'protocol = (ROOT / "CWProtocol.c").read_text(errors="replace")\\n'
-              px = ('assert "val = htons(val);" in protocol\\n'
-                    'elem = protocol[protocol.index("CWBool CWAssembleMsgElem("):]\\n'
-                    'assert elem.index("CWProtocolStore16(&completeMsg, type)") < elem.index("CWProtocolStore16(&completeMsg, msgPtr->offset)") < elem.index("CWProtocolStoreMessage(&completeMsg, msgPtr)")\\n'
-                    'assert "CW_MSG_TYPE_VALUE_CONFIGURE_UPDATE_REQUEST" in runstate\\n')
-              if pa not in c: raise SystemExit("FAIL: missing protocol checker anchor")
-              c = c.replace(pa, pa + px, 1)
-          checker.write_text(c, encoding="utf-8", newline="\\n")
+              protocol_anchor = (
+                  'protocol = (ROOT / "CWProtocol.c").read_text(errors="replace")' + nl +
+                  'runstate = (ROOT / "ACRunState.c").read_text(errors="replace")' + nl
+              )
+              protocol_add = nl.join([
+                  'assert "val = htons(val);" in protocol',
+                  'elem = protocol[protocol.index("CWBool CWAssembleMsgElem("):]',
+                  'assert elem.index("CWProtocolStore16(&completeMsg, type)") < elem.index("CWProtocolStore16(&completeMsg, msgPtr->offset)") < elem.index("CWProtocolStoreMessage(&completeMsg, msgPtr)")',
+                  'assert "CW_MSG_TYPE_VALUE_CONFIGURE_UPDATE_REQUEST" in runstate',
+              ]) + nl
+              if protocol_anchor not in c:
+                  raise SystemExit("FAIL: missing protocol checker anchor")
+              c = c.replace(protocol_anchor, protocol_anchor + protocol_add, 1)
+          checker.write_text(c, encoding="utf-8")
 
           report = root / "docs/A200G_H100_FDF1_PACKET_AUDIT_20261210.md"
           report.parent.mkdir(parents=True, exist_ok=True)
-          rows = [
-              "# A200G / H100 FDF1 outbound audit",
-              "",
-              "Static disassembly and source comparison, not live capture or AP field validation.",
-              "",
-              "H100 path: 0x448D84 -> 0x454CEC creates the 0x1488 WLAN batch, stores it in the WTP session, sets event 0x0E and wakes the worker with sem_post. Worker path 0x40AD9C -> 0x40C5B4 passes FDF1 and the 0x1488 payload to 0x429018. FDF1 dispatch reaches 0x42A33C -> 0x43FD28 -> 0x43AD4C/0x43A804 to build the element. It is queued by 0x42E14C (internal queue opcode 8, not outer message type), then 0x42E040 -> 0x42DDB0 -> 0x4394F8 -> sendto() uses the session UDP socket.",
-              "",
-              "H100 FDF1 prefix: FD F1 14 88. Type 0xFDF1; body length 0x1488 = 5256 bytes; TLV total 0x148C = 5260 bytes. The 2-byte allocation slack is outside the message offset. This confirms the element and UDP send path, not a live pcap or exact outer header bytes.",
-              "",
-              "A200G V100R005 receiver schema: two radio blocks, stride 0xA44; each has eight slots beginning at +0x20, slot stride 0x144; total body 0x1488. Slot offsets: enable +0x04, SSID +0x29, isolate +0x4C, broadcast +0x50, station count +0x54, key type +0x5C, PSK format +0xB0, password +0xB8, charset +0xFC. AP logically inverts broadcast before its CFG setter; Run56 wire inversion matches.",
-              "",
-              "Run56 AC uses 65009/FDF1, body 0x1488, htons() for 16-bit TLV type/length, and Configure Update Request with PMTU fragmentation. The element, byte order, payload length and radio/slot geometry agree with the H100 path and A200G receiver.",
-              "",
-              "A200G radio+0x18 is not proven to be FORCE_SEC. H100 uses its corresponding template word for keepalive, which is not portable proof. This revision names it RTK_RADIO_WORD_18_UNVERIFIED and preserves wire value 0.",
-              "",
-              "Limits: no QEMU/vendor runtime, no live H100 pcap, no access to the Run55 field PCAP in this turn, and no FDF1 sent to a physical AP. rtk_enable=0 remains; no AP firmware/configuration, OID 0 or cm save changes."
-          ]
-          report.write_text("\\n".join(rows) + "\\n", encoding="utf-8", newline="\\n")
+          if not report.exists():
+              rows = [
+                  "# A200G / H100 FDF1 outbound audit",
+                  "",
+                  "Static disassembly/source comparison; not live pcap or physical AP validation.",
+                  "",
+                  "H100 outbound: 0x448D84 -> 0x454CEC builds the 0x1488 WLAN batch and posts event 0x0E; worker 0x40AD9C -> 0x40C5B4 passes FDF1 and payload context to 0x429018; FDF1 dispatch 0x42A33C -> 0x43FD28 -> 0x43AD4C/0x43A804 constructs the TLV; 0x42E14C queues it; 0x42E040 -> 0x42DDB0 -> 0x4394F8 -> sendto() sends through the session UDP socket.",
+                  "",
+                  "FDF1 prefix: FD F1 14 88; type 0xFDF1; body 0x1488 = 5256 bytes; TLV total 0x148C = 5260 bytes. Internal queue operation 8 is not the CAPWAP outer message type. This is static send-path evidence, not a live pcap.",
+                  "",
+                  "A200G receiver: two radio blocks, stride 0xA44; eight slots per radio from +0x20, slot stride 0x144; total payload 0x1488. Slot offsets: enable +0x04, SSID +0x29, isolate +0x4C, broadcast +0x50, station count +0x54, key type +0x5C, PSK format +0xB0, password +0xB8, charset +0xFC. AP inverts broadcast before its setter; Run56 wire inversion matches.",
+                  "",
+                  "Run56 AC uses 65009/FDF1, body 0x1488, htons() for TLV type/length and Configure Update Request with PMTU fragmentation.",
+                  "",
+                  "A200G radio+0x18 is not proven FORCE_SEC. H100 uses its corresponding template word for keepalive, which is not portable proof. Source now calls it RTK_RADIO_WORD_18_UNVERIFIED and preserves zero.",
+                  "",
+                  "No MIPS firmware runtime, no H100 live pcap, no Run55 field pcap available in this turn, and no AP push. rtk_enable=0; no AP settings, OID 0 or cm save changes.",
+              ]
+              report.write_text(nl.join(rows) + nl, encoding="utf-8")
 
           old_report = root / "docs/H100_WLAN_DOWNLINK_RE_20261210.md"
           if old_report.exists():
               s = old_report.read_text(encoding="utf-8")
               if "## 9. H100 FDF1 WLAN batch outbound chain closed" not in s:
-                  s += "\\n\\n## 9. H100 FDF1 WLAN batch outbound chain closed\\n\\nThis corrects the earlier statement that the outbound chain remained unresolved. 0x448D84 -> 0x454CEC builds the 0x1488 WLAN batch and posts event 0x0E; 0x40AD9C -> 0x40C5B4 passes FDF1 and payload context to 0x429018; 0x42A33C -> 0x43FD28 constructs the FDF1 TLV; 0x42E14C queues it; 0x42E040 -> 0x42DDB0 -> 0x4394F8 -> sendto() sends through the session UDP socket. Prefix FD F1 14 88. Queue op 8 is not the outer message type. No live pcap was captured. See A200G_H100_FDF1_PACKET_AUDIT_20261210.md.\\n"
-                  old_report.write_text(s, encoding="utf-8", newline="\\n")
+                  section = [
+                      "## 9. H100 FDF1 WLAN batch outbound chain closed",
+                      "",
+                      "This corrects the earlier statement that the final outbound chain was unresolved. 0x448D84 -> 0x454CEC builds the 0x1488 WLAN batch and posts event 0x0E; 0x40AD9C -> 0x40C5B4 passes FDF1 and payload context to 0x429018; 0x42A33C -> 0x43FD28 constructs the TLV; 0x42E14C queues it; 0x42E040 -> 0x42DDB0 -> 0x4394F8 -> sendto() sends through the session UDP socket.",
+                      "",
+                      "TLV prefix FD F1 14 88. Queue op 8 is internal, not the CAPWAP outer type. No live pcap was captured. See A200G_H100_FDF1_PACKET_AUDIT_20261210.md.",
+                  ]
+                  old_report.write_text(s + nl + nl + nl.join(section) + nl, encoding="utf-8")
 
           ledger = root / "A200G_CANONICAL_REPAIR_LEDGER.md"
           if ledger.exists():
               s = ledger.read_text(encoding="utf-8")
               if "### 25.6 H100 FDF1 outbound chain closed" not in s:
-                  s += "\\n\\n### 25.6 H100 FDF1 outbound chain closed and radio+0x18 label corrected\\n\\n- H100 static path: 0x448D84 -> 0x454CEC -> event 0x0E worker -> 0x40C5B4 -> 0x429018 -> 0x42A33C -> 0x43FD28 -> 0x43AD4C/0x43A804 -> 0x42E14C -> 0x42DDB0 -> 0x4394F8 -> sendto().\\n- FDF1 prefix FD F1 14 88; 5256-byte body; 5260-byte TLV. Internal queue op 8 is not outer type. Static sendto path is not live pcap.\\n- Run56 uses 65009/FDF1, 0x1488 body, htons() TLV header and Configure Update Request; receiver geometry is 2 x 8 slots, strides 0xA44/0x144.\\n- A200G radio+0x18 is not proven FORCE_SEC; H100 keepalive meaning is not transferable. Macro renamed RTK_RADIO_WORD_18_UNVERIFIED and value 0 retained.\\n- No runtime firmware execution, live pcap, or AP push. rtk_enable=0; no AP configuration, OID 0 or cm save changes.\\n"
-                  ledger.write_text(s, encoding="utf-8", newline="\\n")
+                  section = [
+                      "### 25.6 H100 FDF1 outbound chain closed and radio+0x18 label corrected",
+                      "",
+                      "- H100 static path: 0x448D84 -> 0x454CEC -> event 0x0E worker -> 0x40C5B4 -> 0x429018 -> 0x42A33C -> 0x43FD28 -> 0x43AD4C/0x43A804 -> 0x42E14C -> 0x42DDB0 -> 0x4394F8 -> sendto().",
+                      "- FDF1 prefix FD F1 14 88; 5256-byte body; 5260-byte TLV. Internal queue op 8 is not outer type; static sendto path is not live pcap.",
+                      "- Run56 uses 65009/FDF1, 0x1488 body, htons() TLV header and Configure Update Request; A200G receiver geometry is 2 radios x 8 slots, strides 0xA44/0x144.",
+                      "- A200G radio+0x18 is not proven FORCE_SEC; H100 keepalive meaning is not transferable. Macro renamed RTK_RADIO_WORD_18_UNVERIFIED, value 0 retained.",
+                      "- No runtime firmware execution, live pcap, or AP push. rtk_enable=0; no AP configuration, OID 0 or cm save changes.",
+                  ]
+                  ledger.write_text(s + nl + nl + nl.join(section) + nl, encoding="utf-8")
 
           print("PASS: Run57 H100 FDF1 audit applied")
           PY
