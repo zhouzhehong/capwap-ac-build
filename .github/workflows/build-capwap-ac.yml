@@ -276,6 +276,25 @@ jobs:
           test -s "$SRC/tools/migrate_capwap_ac_startup.sh"
           echo "PASS: startup source and deployment assets present"
 
+      - name: apply-run53-lock-test-werror-correction
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          PATCH="tools/run53-test-werror.patch"
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -s -p1 -d "$SRC" < "$PATCH"
+            echo "PATCHED: lock test handles write() return values under -Werror"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+            echo "PASS: lock test Werror correction already present"
+          else
+            echo "FAIL: lock test does not match expected Run53 pre-correction form"
+            exit 1
+          fi
+          ! grep -nE '\\(void\\)write\\(' "$SRC/tests/test_ac_process_lock.c"
+          grep -Fq 'static int release_holder(int fd)' "$SRC/tests/test_ac_process_lock.c"
+          echo "PASS: no ignored write() return values remain in process-lock test"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
