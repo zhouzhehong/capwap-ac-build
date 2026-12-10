@@ -1,0 +1,38 @@
+--- a/tests/test_ac_process_lock.c
++++ b/tests/test_ac_process_lock.c
+@@ -17,6 +17,15 @@
+     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+ }
+ 
++static int release_holder(int fd)
++{
++    ssize_t written;
++    do {
++        written = write(fd, "x", 1);
++    } while (written < 0 && errno == EINTR);
++    return written == 1;
++}
++
+ int main(void)
+ {
+     char lock_path[] = "/tmp/a200g-ac-lock-test.XXXXXX";
+@@ -76,7 +85,8 @@
+     contender = fork();
+     if (contender < 0) {
+         perror("fork contender");
+-        (void)write(gate[1], "x", 1);
++        if (!release_holder(gate[1]))
++            perror("release holder after contender fork failure");
+         close(gate[1]);
+         (void)wait_ok(holder);
+         unlink(lock_path);
+@@ -91,7 +101,8 @@
+     }
+     if (!wait_ok(contender)) {
+         fprintf(stderr, "FAIL: forked contender acquired inherited lock\n");
+-        (void)write(gate[1], "x", 1);
++        if (!release_holder(gate[1]))
++            perror("release holder after contender test failure");
+         close(gate[1]);
+         (void)wait_ok(holder);
+         unlink(lock_path);
