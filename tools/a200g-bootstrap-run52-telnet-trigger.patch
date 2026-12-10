@@ -1,0 +1,111 @@
+diff --git a/A200GBootstrap.c b/A200GBootstrap.c
+index 15855ed..82cf1be 100644
+--- a/A200GBootstrap.c
++++ b/A200GBootstrap.c
+@@ -592,6 +592,7 @@ static CW_THREAD_RETURN_TYPE A200GBootstrapWorker(void *unused)
+     unsigned long echoSnapshot = 0;
+     struct timespec echoWaitStartedAt;
+     int runStateDeferLogWritten = 0;
++    int forceAcinfoCheckAfterTelnetUp = 0;
+ 
+     (void)unused;
+     CWLog("A200G bootstrap: worker started; waiting for AP Telnet at %s:%d",
+@@ -607,6 +608,8 @@ static CW_THREAD_RETURN_TYPE A200GBootstrapWorker(void *unused)
+                 continue;
+             }
+             CWLog("A200G bootstrap: AP Telnet is now reachable");
++            forceAcinfoCheckAfterTelnetUp = 1;
++            CWLog("A200G bootstrap: Telnet recovery event queued an acinfo check");
+         } else {
+             CWLog("A200G bootstrap: AP Telnet is already reachable");
+         }
+@@ -661,7 +664,8 @@ static CW_THREAD_RETURN_TYPE A200GBootstrapWorker(void *unused)
+                 }
+             }
+ 
+-            if (echoAge <= A200G_ECHO_STALE_SECONDS) {
++            if (echoAge <= A200G_ECHO_STALE_SECONDS &&
++                !forceAcinfoCheckAfterTelnetUp) {
+                 if (!deferredLogWritten) {
+                     CWLog("A200G bootstrap: session appears healthy; last Echo age=%ld s; "
+                           "runtime acinfo will not be changed", echoAge);
+@@ -687,9 +691,13 @@ static CW_THREAD_RETURN_TYPE A200GBootstrapWorker(void *unused)
+             runStateDeferLogWritten = 0;
+ 
+             deferredLogWritten = 0;
+-            CWLog("A200G bootstrap: no valid Echo for %s%ld seconds; checking runtime acinfo",
+-                  echoAge == LONG_MAX ? "at least " : "",
+-                  echoAge == LONG_MAX ? A200G_ECHO_STALE_SECONDS + 1 : echoAge);
++            if (forceAcinfoCheckAfterTelnetUp) {
++                CWLog("A200G bootstrap: Telnet returned after outage; checking runtime acinfo");
++            } else {
++                CWLog("A200G bootstrap: no valid Echo for %s%ld seconds; checking runtime acinfo",
++                      echoAge == LONG_MAX ? "at least " : "",
++                      echoAge == LONG_MAX ? A200G_ECHO_STALE_SECONDS + 1 : echoAge);
++            }
+ 
+             /* Snapshot before opening Telnet. If an Echo arrives at any point
+              * during the transaction, the worker sees it and re-arms. */
+@@ -701,7 +709,8 @@ static CW_THREAD_RETURN_TYPE A200GBootstrapWorker(void *unused)
+                 int result;
+ 
+                 A200GGetEchoState(&currentEchoSerial, &echoAge);
+-                if (echoAge <= A200G_ECHO_STALE_SECONDS) {
++                if (echoAge <= A200G_ECHO_STALE_SECONDS &&
++                    !forceAcinfoCheckAfterTelnetUp) {
+                     CWLog("A200G bootstrap: Echo resumed before transaction; cancelling recovery");
+                     abortedForEcho = 1;
+                     break;
+@@ -723,6 +732,7 @@ static CW_THREAD_RETURN_TYPE A200GBootstrapWorker(void *unused)
+             }
+ 
+             if (recovered) {
++                forceAcinfoCheckAfterTelnetUp = 0;
+                 echoSnapshot = recoveryStartEchoSerial;
+                 if (clock_gettime(CLOCK_MONOTONIC, &echoWaitStartedAt) == 0) {
+                     waitingForEcho = 1;
+@@ -736,6 +746,7 @@ static CW_THREAD_RETURN_TYPE A200GBootstrapWorker(void *unused)
+                     A200GSleepSeconds(30);
+                 }
+             } else if (abortedForEcho) {
++                forceAcinfoCheckAfterTelnetUp = 0;
+                 /* A new Echo or active Run-state session appeared while the
+                  * CLI transaction was being prepared. Do not alter acinfo. */
+                 CWLog("A200G bootstrap: transaction cancelled by Echo/Run-state guard");
+diff --git a/docs/A200G_BOOTSTRAP_PORT_20261210.md b/docs/A200G_BOOTSTRAP_PORT_20261210.md
+index 84816c5..351b0b9 100644
+--- a/docs/A200G_BOOTSTRAP_PORT_20261210.md
++++ b/docs/A200G_BOOTSTRAP_PORT_20261210.md
+@@ -21,9 +21,12 @@ WTP state mutex are ready. AC shutdown joins the worker before closing sockets.
+ ## Recovery conditions and safety guards
+ 
+ - If Telnet is already reachable when AC starts, the worker waits for AP startup
+-  settle; if Telnet is offline, it waits for the offline-to-reachable transition.
+-- A missing valid Echo for more than 90 seconds (the 91st second) triggers an
+-  `acinfo` check. A fresh valid Echo cancels the write path.
++  settle. If Telnet is offline, it waits for the offline-to-reachable transition;
++  that transition independently queues an `acinfo` check after AP startup settle.
++- A missing valid Echo for more than 90 seconds (the 91st second) also triggers an
++  `acinfo` check. The Telnet-return trigger can force the read/check even when the
++  last Echo is still fresh, but a fresh Echo or an active Run-state session still
++  blocks a mismatched-value write.
+ - The worker rechecks Echo health and whether the target AP still owns a WTP
+   session in `CW_ENTER_RUN` immediately before a write. If that Run session is
+   still active, the write is deferred.
+diff --git a/tests/check_a200g_bootstrap_integration.py b/tests/check_a200g_bootstrap_integration.py
+index 1fb12cb..7bd5aaf 100755
+--- a/tests/check_a200g_bootstrap_integration.py
++++ b/tests/check_a200g_bootstrap_integration.py
+@@ -76,6 +76,12 @@ check("CLOCK_MONOTONIC" in module and "nanosleep" in module,
+       "worker timing must use monotonic time and interruptible relative sleep")
+ check("A200GWaitForApUp" in module and "A200GPortIsUp" in module,
+       "worker must detect Telnet offline-to-online transitions")
++check("forceAcinfoCheckAfterTelnetUp = 1" in module,
++      "Telnet offline-to-online transition must independently queue an acinfo check")
++check("echoAge <= A200G_ECHO_STALE_SECONDS &&\n                !forceAcinfoCheckAfterTelnetUp" in module,
++      "fresh Echo must not suppress a Telnet-transition acinfo read")
++check("A200G bootstrap: Telnet returned after outage; checking runtime acinfo" in module,
++      "Telnet-return trigger must be observable in the AC log")
+ 
+ # State and heartbeat hooks in the exact Run51 state machine.
+ for file_name, state in (
