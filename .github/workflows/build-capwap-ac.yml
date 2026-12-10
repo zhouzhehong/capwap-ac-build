@@ -141,55 +141,50 @@ jobs:
           test -f openCAPWAP-master/tools/check_capwap_enum.py
           echo "OK: sources ready, $(ls openCAPWAP-master/*.c | wc -l) c files"
 
-      - name: apply-a200g-configure-source-repair
+      - name: verify-run51-audited-baseline
         shell: bash
         run: |
           set -euo pipefail
-          PATCH_B64="$GITHUB_WORKSPACE/tools/a200g-configure-repair.patch.gz.b64"
-          PATCH_FILE="$RUNNER_TEMP/a200g-configure-repair.patch"
           SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          python3 - "$SRC" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
 
-          test -s "$PATCH_B64"
-          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
-          test -s "$PATCH_FILE"
+          root = Path(sys.argv[1])
+          header = (root / "CWProtocol.h").read_text(encoding="utf-8")
+          protocol = (root / "CWProtocol.c").read_text(encoding="utf-8")
+          binding = (root / "IEEEBinding.h").read_text(encoding="utf-8")
+          join = (root / "ACJoinState.c").read_text(encoding="utf-8")
+          configure = (root / "ACConfigureState.c").read_text(encoding="utf-8")
 
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
-            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
-            echo "PATCHED: audited Configure source repair applied"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
-            echo "PASS: Configure source repair already present in archive"
-          else
-            echo "FAIL: source archive is neither exact baseline nor fully repaired; refusing partial patch"
-            exit 1
-          fi
+          macro = re.search(
+              r"(?ms)^#define[ \\t]+CW_FREE_PROTOCOL_MESSAGE\\(mess\\).*?(?=^#define|\\Z)",
+              header,
+          )
+          if not macro or "do {" not in macro.group(0) or "while (0)" not in macro.group(0):
+              raise SystemExit("FAIL: Run 51 baseline is missing the safe do/while free macro")
 
-          echo "===== repaired source files ====="
-          grep -n "CWACRequestTimer\|CWACTakeTimerEvent\|calloc.*radiosInfo" "$SRC/ACMainLoop.c" "$SRC/ACJoinState.c" "$SRC/CWThread.c" || true
+          loop = re.search(
+              r"for\\s*\\(\\s*i\\s*=\\s*0\\s*;\\s*i\\s*<\\s*count\\s*;\\s*\\+\\+i\\s*\\)\\s*"
+              r"\\{[^}]*CW_FREE_PROTOCOL_MESSAGE\\(\\(\\*packets\\)\\[i\\]\\)[^}]*\\}",
+              protocol,
+              re.S,
+          )
+          if not loop:
+              raise SystemExit("FAIL: Run 51 baseline is missing braced assembled-packet cleanup")
 
-      - name: apply-a200g-run51-join-radioid-ownership-repair
-        shell: bash
-        run: |
-          set -euo pipefail
-          PATCH_B64="$GITHUB_WORKSPACE/tools/a200g-run51-join-radioid-ownership.patch.gz.b64"
-          PATCH_FILE="$RUNNER_TEMP/a200g-run51-join-radioid-ownership.patch"
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          if "CWIEEEBindingIsRadioIDValid" not in binding:
+              raise SystemExit("FAIL: Run 51 zero-based Radio ID validator is missing")
+          if "CWIEEEBindingIsRadioIDValid" not in join or "CWIEEEBindingIsRadioIDValid" not in configure:
+              raise SystemExit("FAIL: Join/Configure do not use the shared zero-based Radio ID validator")
+          if "CWTransferJoinString" not in join or "CWTransferJoinVendorInfos" not in join:
+              raise SystemExit("FAIL: Run 51 Join ownership transfer helpers are missing")
+          if (root / "A200GBootstrap.c").exists():
+              raise SystemExit("FAIL: expected Run 51 pre-Bootstrap baseline, found an already-integrated worker")
+          print("PASS: audited Run 51 baseline markers: safe cleanup, zero-based Radio ID, Join ownership transfer")
+          PY
 
-          test -s "$PATCH_B64"
-          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
-          test -s "$PATCH_FILE"
-
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
-            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
-            echo "PATCHED: Run 51 zero-based Radio ID and Join ownership repair applied"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
-            echo "PASS: Run 51 repair already present in source archive"
-          else
-            echo "FAIL: source archive is neither Run 50 nor fully repaired Run 51; refusing partial patch"
-            exit 1
-          fi
-
-          echo "===== Run 51 repaired Join/Configure radio-ID guards ====="
-          grep -n "CWIEEEBindingIsRadioIDValid\|CWTransferJoinString\|CWTransferJoinVendorInfos" "$SRC/IEEEBinding.h" "$SRC/ACJoinState.c" "$SRC/ACConfigureState.c"
       - name: apply-a200g-bootstrap-run52
         shell: bash
         run: |
