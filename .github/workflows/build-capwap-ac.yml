@@ -525,18 +525,36 @@ jobs:
           set -euo pipefail
           SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
           PATCH_B64="$GITHUB_WORKSPACE/tools/run58-peer-session-supersede.patch.gz.b64"
-          PATCH_FILE="$RUNNER_TEMP/run58-peer-session-supersede.patch"
+          FULL_PATCH="$RUNNER_TEMP/run58-full.patch"
+          PATCH_FILE="$RUNNER_TEMP/run58-production-source.patch"
           test "$(wc -c < "$PATCH_B64")" -eq 12401
-          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
-          test -s "$PATCH_FILE"
-          echo "6d65d521ad129deb8c4563ff8f6132a2c06ebb9658699873b9d2dde2b8224e4e  $PATCH_FILE" | sha256sum -c -
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
-            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
-            echo "PATCHED: Run58 closes a superseded same-AP WTP session in its owner worker"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
-            echo "PASS: Run58 session-supersede patch already fully present"
+          base64 -d "$PATCH_B64" | gzip -dc > "$FULL_PATCH"
+          test -s "$FULL_PATCH"
+          echo "6d65d521ad129deb8c4563ff8f6132a2c06ebb9658699873b9d2dde2b8224e4e  $FULL_PATCH" | sha256sum -c -
+          python3 - "$FULL_PATCH" "$PATCH_FILE" <<'PY'
+          from pathlib import Path
+          import sys
+          raw = Path(sys.argv[1]).read_text(encoding="utf-8")
+          chunks = raw.split("diff --git ")
+          kept = []
+          removed = 0
+          for chunk in chunks:
+              if not chunk:
+                  continue
+              if chunk.startswith("a/A200G_CANONICAL_REPAIR_LEDGER.md "):
+                  removed += 1
+                  continue
+              kept.append("diff --git " + chunk)
+          if removed != 1:
+              raise SystemExit(f"FAIL: expected exactly one local-only canonical ledger diff, got {removed}")
+          Path(sys.argv[2]).write_text("".join(kept), encoding="utf-8")
+          PY
+          echo "01dc9ff89ec1739a2c4f9e0c1a377ef534e5a0e61f27e6a82192c748f8882ab8  $PATCH_FILE" | sha256sum -c -
+          if patch --batch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            patch --batch -s -p1 -d "$SRC" < "$PATCH_FILE"
+            echo "PATCHED: Run58 closes the stale same-AP WTP session in its owner worker"
           else
-            echo "FAIL: Run58 patch does not match the audited Run57 source baseline"
+            echo "FAIL: Run58 production-source patch does not match the audited Run57 CI source"
             exit 1
           fi
           bash "$SRC/tests/run_a200g_peer_session_supersede.sh"
