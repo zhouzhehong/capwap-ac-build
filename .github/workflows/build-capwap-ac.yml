@@ -519,6 +519,30 @@ jobs:
           python3 "$SRC/tools/check_a200g_rtk_batch_layout.py"
           echo "PASS: Run57 FDF1 wire invariants verified"
 
+      - name: apply-run58-peer-session-supersede
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          PATCH_B64="$GITHUB_WORKSPACE/tools/run58-peer-session-supersede.patch.gz.b64"
+          PATCH_FILE="$RUNNER_TEMP/run58-peer-session-supersede.patch"
+          test "$(wc -c < "$PATCH_B64")" -eq 12401
+          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
+          test -s "$PATCH_FILE"
+          echo "6d65d521ad129deb8c4563ff8f6132a2c06ebb9658699873b9d2dde2b8224e4e  $PATCH_FILE" | sha256sum -c -
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
+            echo "PATCHED: Run58 closes a superseded same-AP WTP session in its owner worker"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            echo "PASS: Run58 session-supersede patch already fully present"
+          else
+            echo "FAIL: Run58 patch does not match the audited Run57 source baseline"
+            exit 1
+          fi
+          bash "$SRC/tests/run_a200g_peer_session_supersede.sh"
+          python3 "$SRC/tests/check_a200g_peer_session_supersede.py"
+          echo "PASS: Run58 same-AP session handoff checks"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
