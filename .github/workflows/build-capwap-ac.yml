@@ -368,6 +368,33 @@ jobs:
             grep -Fq 'CONCURRENT_THREADS' "$SRC/tests/test_a200g_rtk_peer_gate.c"
           echo "PASS: Run55 reserve-before-send source markers verified"
 
+      - name: apply-run56-a200g-fdf1-broadcast-wire-encoding
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          PATCH_B64="$RUNNER_TEMP/run56-a200g-broadcast-field.patch.gz.b64"
+          PATCH_FILE="$RUNNER_TEMP/run56-a200g-broadcast-field.patch"
+          cp tools/run56-a200g-broadcast-field.patch.gz.b64 "$PATCH_B64"
+          test "$(wc -c < "$PATCH_B64")" -eq 5984
+          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
+          test -s "$PATCH_FILE"
+          echo "Run56 source patch SHA-256:"
+          echo "0166803d7edb2b6e05a6241d0a294c6bf3558abaa7713f8ce2d6dcb5bee59c0f  $PATCH_FILE" | sha256sum -c -
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
+            echo "PATCHED: invert AP-native broadcast flag for A200G FDF1 wire encoding"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            echo "PASS: Run56 broadcast wire fix already fully applied"
+          else
+            echo "FAIL: Run56 patch does not match the exact Run55 source tree"
+            exit 1
+          fi
+          grep -Fq 'CWRtkWlanBroadcastToWireValue(entry->broadcast)' "$SRC/ACRtkVendor.c"
+          grep -Fq 'return nativeValue == 0 ? 1U : 0U;' "$SRC/ACRtkWlanFields.h"
+          test -x "$SRC/tests/run_a200g_rtk_wlan_fields.sh"
+          echo "PASS: Run56 production serializer and regression assets verified"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
@@ -474,6 +501,7 @@ jobs:
           bash tests/run_ac_process_lock.sh
           bash tests/test_capwap_ac_startup_migration.sh
           bash tests/run_a200g_rtk_peer_gate.sh
+          bash tests/run_a200g_rtk_wlan_fields.sh
           sh -n files/etc/init.d/capwap-ac
           sh -n tools/migrate_capwap_ac_startup.sh
           python3 tools/check_capwap_enum.py --expect-mode 0
