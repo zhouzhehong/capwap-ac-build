@@ -337,6 +337,37 @@ jobs:
           grep -Fq 'tests/run_a200g_rtk_peer_gate.sh' "$SRC/.github/workflows/a200g-static-checks.yml"
           echo "PASS: exact RF/slot/peer-gate source markers"
 
+      - name: apply-run55-pre-send-peer-reservation
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          PATCH_B64="$RUNNER_TEMP/run55-peer-gate.patch.gz.b64"
+          PATCH_FILE="$RUNNER_TEMP/run55-peer-gate.patch"
+          cp tools/run55-peer-gate-reservation.patch.gz.b64 "$PATCH_B64"
+          test -s "$PATCH_B64"
+          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
+          test -s "$PATCH_FILE"
+          echo "Run55 source patch SHA-256:"
+          echo "7e154f21333a95c203f576c19fccbd4d06edce7ec4e6279562f72262a98dde3d  $PATCH_FILE" | sha256sum -c -
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
+            echo "PATCHED: reserve each AP peer before first WLAN batch send"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            echo "PASS: Run55 peer reservation patch already fully present"
+          else
+            echo "FAIL: source is not the exact Run54 tree or a fully patched Run55 tree"
+            exit 1
+          fi
+          grep -Fq 'A200GRtkPeerGateTryReserve' "$SRC/ACRtkVendor.c"
+          grep -Fq 'A200GRtkPeerGateMarkSendAttempted' "$SRC/ACRtkVendor.c"
+          grep -Fq 'A200GRtkPeerGateReleaseUnsent' "$SRC/ACRtkVendor.c"
+          grep -Fq 'pthread_mutex_t g_peerGateMutex' "$SRC/A200GRtkPeerGate.c"
+          grep -Fq '32 concurrent' "$SRC/tests/test_a200g_rtk_peer_gate.c" || \
+            grep -Fq '32-thread' "$SRC/tests/test_a200g_rtk_peer_gate.c" || \
+            grep -Fq 'CONCURRENT_THREADS' "$SRC/tests/test_a200g_rtk_peer_gate.c"
+          echo "PASS: Run55 reserve-before-send source markers verified"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
