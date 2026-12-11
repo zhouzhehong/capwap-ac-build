@@ -561,6 +561,19 @@ jobs:
           python3 "$SRC/tests/check_a200g_peer_session_supersede.py"
           echo "PASS: Run58 same-AP session handoff checks"
 
+      - name: apply-h100-type65009-full-wire-layout-correction
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          python3 "$GITHUB_WORKSPACE/tools/apply_run58_h100_type65009_full_layout.py" "$SRC"
+          cp "$GITHUB_WORKSPACE/docs/H100_AC_A200G_TYPE65009_LAYOUT_20261211.md" "$SRC/docs/"
+          python3 "$SRC/tools/check_a200g_rtk_batch_layout.py"
+          grep -Fq 'RTK_SLOT_IFNAME_LEN, ifname' "$SRC/ACRtkVendor.c"
+          grep -Fq 'entry->key_type == 3 ? 4U' "$SRC/ACRtkVendor.c"
+          grep -Fq 'radioParam = is5g ? 0x28U : 0x0BU' "$SRC/ACRtkVendor.c"
+          echo "PASS: H100 Type 65009 interface names, PSK wire enum, radio mode and fixed-rate mapping"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
