@@ -29,7 +29,6 @@ jobs:
           {
             lsb_release -a 2>&1 || true
             dpkg-query -W squashfs-tools
-            unsquashfs -version
             sha256sum squashfs-tools/unsquashfs
           } > squashfs-tools/BUILD-INFO.txt
           tar -czf a200g-squashfs-tools.tar.gz squashfs-tools
