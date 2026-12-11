@@ -189,12 +189,36 @@ def main():
         print(f"SECOND session Type7 datagrams={len(second_type7)}", flush=True)
 
         # The first session must close in its own worker after the new Join.
+        # Log writes are asynchronous with respect to the UDP response, so wait
+        # briefly for the owner-worker teardown markers before evaluating.
         log_path = args.workdir / "ac.log"
-        log_text = log_path.read_text(errors="replace") if log_path.exists() else ""
-        required = "closing superseded WTP"
-        if required not in log_text:
-            raise RuntimeError("AC did not log same-IP/different-port superseded-session cleanup")
-        print("PASS: AC owner worker logged superseded-session cleanup", flush=True)
+        required_markers = (
+            "closing superseded WTP",
+            "Remove WTP on Interface",
+            "Stop Retransmission",
+        )
+        deadline = time.monotonic() + 5.0
+        log_text = ""
+        while time.monotonic() < deadline:
+            log_text = log_path.read_text(errors="replace") if log_path.exists() else ""
+            if all(marker in log_text for marker in required_markers):
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.1)
+        missing = [marker for marker in required_markers if marker not in log_text]
+        if missing:
+            raise RuntimeError(
+                "AC did not finish owner-worker superseded-session teardown; "
+                f"missing log markers: {missing}"
+            )
+        if second_type7:
+            raise RuntimeError(
+                "same-AP re-Join incorrectly triggered a duplicate Type 65009 update"
+            )
+        print("PASS: same-IP/different-port Join signaled the old WTP owner worker", flush=True)
+        print("PASS: old WTP teardown reached Remove WTP + Stop Retransmission while Type 65009 was pending", flush=True)
+        print("PASS: process-wide peer gate suppressed a duplicate Type 65009 on re-Join", flush=True)
         if proc.poll() is not None:
             raise RuntimeError(f"AC exited unexpectedly during replay with status {proc.returncode}")
 
