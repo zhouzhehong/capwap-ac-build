@@ -840,7 +840,12 @@ int IF_GetSysState(unsigned int *out_state)
         "A2TRACE IF_GetSysState enter tid=%u out=%p before=0x%08x caller=0x%08x\n",
         lab_gettid(), out_state, before, caller);
     if (n > 0) write(2, line, (unsigned int)n);
-    if (!lab_mwopenrpc_base) { *__errno_location() = 38; return -1; }
+    if (!lab_mwopenrpc_base) {
+        if (out_state) *out_state = 1U;
+        n = snprintf(line, sizeof(line), "A2TRACE IF_GetSysState stub rc=0 state=%u\n", out_state ? *out_state : 0xffffffffU);
+        if (n > 0) write(2, line, (unsigned int)n);
+        return 0;
+    }
     typedef int (*fn_t)(unsigned int *);
     fn_t real = (fn_t)(unsigned long)(lab_mwopenrpc_base + 0x61340U);
     int rc = real(out_state);
@@ -888,7 +893,12 @@ int MP_CFG_Get(unsigned int handle, unsigned int key, void *buffer, unsigned int
         "A2TRACE MP_CFG_Get enter tid=%u handle=0x%08x key=0x%08x buffer=%p capacity=%u caller=0x%08x\n",
         lab_gettid(), handle, key, buffer, capacity, caller);
     if (n > 0) write(2, line, (unsigned int)n);
-    if (!lab_mwopenrpc_base) { *__errno_location() = 38; return -1; }
+    if (!lab_mwopenrpc_base) {
+        if (buffer && capacity) memset(buffer, 0, capacity);
+        n = snprintf(line, sizeof(line), "A2TRACE MP_CFG_Get stub key=0x%08x capacity=%u rc=0\n", key, capacity);
+        if (n > 0) write(2, line, (unsigned int)n);
+        return 0;
+    }
     typedef int (*fn_t)(unsigned int, unsigned int, void *, unsigned int);
     fn_t real = (fn_t)(unsigned long)(lab_mwopenrpc_base + 0x35a20U);
     int rc = real(handle, key, buffer, capacity);
@@ -927,7 +937,11 @@ int MP_CFG_Set(unsigned int handle, unsigned int key, const void *value)
         n = snprintf(line, sizeof(line), "A2TRACE MP_CFG_Set value64=%s\n", hex);
         if (n > 0) write(2, line, (unsigned int)n);
     }
-    if (!lab_mwopenrpc_base) { *__errno_location() = 38; return -1; }
+    if (!lab_mwopenrpc_base) {
+        n = snprintf(line, sizeof(line), "A2TRACE MP_CFG_Set stub key=0x%08x rc=0\n", key);
+        if (n > 0) write(2, line, (unsigned int)n);
+        return 0;
+    }
     typedef int (*fn_t)(unsigned int, unsigned int, const void *);
     fn_t real = (fn_t)(unsigned long)(lab_mwopenrpc_base + 0x349d0U);
     int rc = real(handle, key, value);
@@ -983,7 +997,11 @@ int IF_InitInterface(unsigned int handle)
     char line[192];
     int n=snprintf(line,sizeof(line),"A2TRACE IF_InitInterface enter handle=0x%08x caller=0x%08x\n",handle,caller);
     if(n>0)write(2,line,(unsigned int)n);
-    if(!lab_mwopenrpc_base){*__errno_location()=38;return -1;}
+    if(!lab_mwopenrpc_base) {
+        n=snprintf(line,sizeof(line),"A2TRACE IF_InitInterface stub handle=0x%08x rc=0\n",handle);
+        if(n>0)write(2,line,(unsigned int)n);
+        return 0;
+    }
     lab_onearg_fn real=(lab_onearg_fn)(unsigned long)(lab_mwopenrpc_base+0x5a7c0U);
     int rc=real(handle);
     n=snprintf(line,sizeof(line),"A2TRACE IF_InitInterface exit handle=0x%08x rc=%d\n",handle,rc);
@@ -997,7 +1015,11 @@ int IF_DeleteInterface(unsigned int handle)
     char line[192];
     int n=snprintf(line,sizeof(line),"A2TRACE IF_DeleteInterface enter handle=0x%08x caller=0x%08x\n",handle,caller);
     if(n>0)write(2,line,(unsigned int)n);
-    if(!lab_mwopenrpc_base){*__errno_location()=38;return -1;}
+    if(!lab_mwopenrpc_base) {
+        n=snprintf(line,sizeof(line),"A2TRACE IF_DeleteInterface stub handle=0x%08x rc=0\n",handle);
+        if(n>0)write(2,line,(unsigned int)n);
+        return 0;
+    }
     lab_onearg_fn real=(lab_onearg_fn)(unsigned long)(lab_mwopenrpc_base+0x5ff70U);
     int rc=real(handle);
     n=snprintf(line,sizeof(line),"A2TRACE IF_DeleteInterface exit handle=0x%08x rc=%d\n",handle,rc);
@@ -1049,7 +1071,12 @@ int CFG_Get(unsigned int handle, unsigned int key, void *buffer, unsigned int ca
         "A2TRACE CFG_Get enter handle=0x%08x key=0x%08x capacity=%u buffer=%p caller=0x%08x\n",
         handle,key,capacity,buffer,caller);
     if(n>0)write(2,line,(unsigned int)n);
-    if(!lab_mwopenrpc_base){*__errno_location()=38;return -1;}
+    if(!lab_mwopenrpc_base){
+        if(buffer && capacity) memset(buffer,0,capacity);
+        n=snprintf(line,sizeof(line),"A2TRACE CFG_Get stub key=0x%08x capacity=%u rc=0\n",key,capacity);
+        if(n>0)write(2,line,(unsigned int)n);
+        return 0;
+    }
     lab_cfg_get_fn real=(lab_cfg_get_fn)(unsigned long)(lab_mwopenrpc_base+0x26f40U);
     int rc=real(handle,key,buffer,capacity);
     n=snprintf(line,sizeof(line),"A2TRACE CFG_Get exit key=0x%08x rc=%d\n",key,rc);
@@ -1065,7 +1092,11 @@ int CFG_Set_Commit(unsigned int handle, unsigned int key, const void *value)
         "A2TRACE CFG_Set_Commit enter handle=0x%08x key=0x%08x value=%p caller=0x%08x\n",
         handle,key,value,caller);
     if(n>0)write(2,line,(unsigned int)n);
-    if(!lab_mwopenrpc_base){*__errno_location()=38;return -1;}
+    if(!lab_mwopenrpc_base){
+        n=snprintf(line,sizeof(line),"A2TRACE CFG_Set_Commit stub key=0x%08x rc=0\n",key);
+        if(n>0)write(2,line,(unsigned int)n);
+        return 0;
+    }
     lab_cfg_set_fn real=(lab_cfg_set_fn)(unsigned long)(lab_mwopenrpc_base+0x28214U);
     int rc=real(handle,key,value);
     n=snprintf(line,sizeof(line),"A2TRACE CFG_Set_Commit exit key=0x%08x rc=%d\n",key,rc);
