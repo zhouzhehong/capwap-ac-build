@@ -337,6 +337,33 @@ jobs:
           grep -Fq 'tests/run_a200g_rtk_peer_gate.sh' "$SRC/.github/workflows/a200g-static-checks.yml"
           echo "PASS: exact RF/slot/peer-gate source markers"
 
+      - name: apply-h100-type65009-slot-interface-names
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          PATCH="$GITHUB_WORKSPACE/tools/a200g-type65009-h100-ifname.patch"
+          test -s "$PATCH"
+          echo "H100 Type 65009 interface-name patch SHA-256:"
+          sha256sum "$PATCH"
+          echo "4babf4cccd4640212d9eb08de19ab67f6afb4cd8da6f7e827f2717d1c6c4963e  $PATCH" | sha256sum -c -
+
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -s -p1 -d "$SRC" < "$PATCH"
+            echo "PATCHED: H100-compatible 2.4G/5G per-slot driver interface names"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+            echo "PASS: H100 Type 65009 interface-name patch is already applied"
+          else
+            echo "FAIL: H100 interface-name patch does not match the audited Run54 source"
+            exit 1
+          fi
+
+          grep -Fq '#define RTK_SLOT_IFNAME       0x008U' "$SRC/ACRtkVendor.c"
+          grep -Fq '5G-SSID-%u' "$SRC/ACRtkVendor.c"
+          grep -Fq '"SSID-%u"' "$SRC/ACRtkVendor.c"
+          python3 "$SRC/tools/check_a200g_rtk_batch_layout.py"
+          echo "PASS: H100 per-slot interface-name source and geometry checks"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
