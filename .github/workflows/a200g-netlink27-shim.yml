@@ -1,0 +1,48 @@
+name: Build A200G QEMU Netlink 27 Shim
+on:
+  push:
+    branches:
+      - lab/a200g-ap-wtp-packet-capture
+    paths:
+      - tests/ap_qemu/netlink27_usersock_shim.c
+      - .github/workflows/a200g-netlink27-shim.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cross-build:
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    steps:
+      - name: Install MIPS cross compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc-mipsel-linux-gnu binutils-mipsel-linux-gnu file
+          mipsel-linux-gnu-gcc --version | head -n 1
+      - name: Build QEMU-only shared interposer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          mipsel-linux-gnu-gcc \
+            -mabi=32 -march=mips32r2 -O2 -fPIC -fno-stack-protector \
+            -shared -nostdlib \
+            -Wl,-soname,liba200g-netlink27-shim.so \
+            -o out/liba200g-netlink27-shim.so \
+            tests/ap_qemu/netlink27_usersock_shim.c
+          file out/liba200g-netlink27-shim.so
+          mipsel-linux-gnu-readelf -h out/liba200g-netlink27-shim.so
+          mipsel-linux-gnu-readelf -d out/liba200g-netlink27-shim.so
+          mipsel-linux-gnu-readelf -Ws out/liba200g-netlink27-shim.so
+          sha256sum out/liba200g-netlink27-shim.so
+          cp tests/ap_qemu/netlink27_usersock_shim.c out/
+      - name: Upload QEMU shim
+        uses: actions/upload-artifact@v4
+        with:
+          name: a200g-netlink27-usersock-shim
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
