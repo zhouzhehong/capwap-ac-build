@@ -1,4 +1,5 @@
 /*
+#include <string.h>
  * Isolated QEMU user-mode proxy for the A200G vendor Netlink protocol 27.
  *
  * The firmware is left untouched. For protocol 27 only, this shim maps the
