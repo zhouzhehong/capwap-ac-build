@@ -670,6 +670,19 @@ int MW_MsgRcv(int queue, void *buffer, unsigned int capacity, int timeout)
     int rc=real(queue,buffer,capacity,timeout);
     n=snprintf(line,sizeof(line),"A2TRACE MW_MsgRcv exit tid=%u rc=%d\n",lab_gettid(),rc);
     if(n>0)write(2,line,(unsigned int)n);
+    if (buffer && capacity) {
+        static const char hx[] = "0123456789abcdef";
+        char hex[129];
+        uint32 show = capacity < 64 ? capacity : 64;
+        const uint8 *p = (const uint8 *)buffer;
+        for (uint32 i = 0; i < show; ++i) {
+            hex[2*i] = hx[p[i] >> 4];
+            hex[2*i+1] = hx[p[i] & 15];
+        }
+        hex[2*show] = 0;
+        n = snprintf(line, sizeof(line), "A2TRACE MW_MsgRcv data64=%s\n", hex);
+        if (n > 0) write(2, line, (unsigned int)n);
+    }
     return rc;
 }
 
