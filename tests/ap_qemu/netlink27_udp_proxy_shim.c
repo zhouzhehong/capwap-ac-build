@@ -1,5 +1,4 @@
 /*
-#include <string.h>
  * Isolated QEMU user-mode proxy for the A200G vendor Netlink protocol 27.
  *
  * The firmware is left untouched. For protocol 27 only, this shim maps the
@@ -20,6 +19,7 @@ typedef long slong;
 extern int *__errno_location(void);
 extern int snprintf(char *, unsigned int, const char *, ...);
 extern long write(int, const void *, unsigned int);
+extern void *memset(void *, int, unsigned int);
 
 #define AF_INET_LAB 2
 #define SOCK_DGRAM_LAB 1 /* MIPS Linux UAPI: SOCK_DGRAM=1, SOCK_STREAM=2 */
