@@ -1,0 +1,46 @@
+name: A200G Debian Trixie QEMU User-Mode Tools
+on:
+  push:
+    branches:
+      - lab/a200g-ap-wtp-packet-capture
+    paths:
+      - .github/workflows/a200g-qemu-trixie-user-tools.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prepare-qemu:
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    steps:
+      - name: Install current MIPS user-mode emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends qemu-user-static
+          command -v qemu-mipsel-static
+          qemu-mipsel-static --version | head -n 2
+          file "$(command -v qemu-mipsel-static)"
+          sha256sum "$(command -v qemu-mipsel-static)"
+      - name: Package tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p qemu-trixie
+          install -m 0755 "$(command -v qemu-mipsel-static)" qemu-trixie/qemu-mipsel-static
+          {
+            cat /etc/os-release
+            dpkg-query -W qemu-user-static qemu-user
+            qemu-mipsel-static --version | head -n 2
+            sha256sum qemu-trixie/qemu-mipsel-static
+          } > qemu-trixie/BUILD-INFO.txt
+          tar -czf a200g-qemu-trixie-tools.tar.gz qemu-trixie
+      - name: Upload emulator
+        uses: actions/upload-artifact@v4
+        with:
+          name: a200g-qemu-trixie-user-tools
+          path: a200g-qemu-trixie-tools.tar.gz
+          if-no-files-found: error
+          retention-days: 14
