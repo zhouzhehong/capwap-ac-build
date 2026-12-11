@@ -350,7 +350,7 @@ static long raw5(long nr, long p0, long p1, long p2, long p3, long p4)
     register slong a3 __asm__("$7") = p3;
     register slong a4 __asm__("$8") = p4;
     __asm__ volatile(
-        "sw $8,16($sp)\\n\\t"
+        "sw $8,16($sp)\n\t"
         "syscall"
         : "+r"(v0), "+r"(a3)
         : "r"(a0), "r"(a1), "r"(a2), "r"(a4)
