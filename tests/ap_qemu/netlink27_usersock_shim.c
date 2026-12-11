@@ -3,6 +3,7 @@
  * protocol 27 used by the archived A200G firmware.
  *
  * It remaps AF_NETLINK/SOCK_RAW protocol 27 to NETLINK_USERSOCK (2).
+ * The shim is intended for isolated, host-only firmware emulation.
  * This does NOT emulate the vendor kernel service: a separate userspace
  * responder is still required. Never install this on a physical AP.
  */
