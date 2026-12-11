@@ -224,8 +224,41 @@ int recvmsg(int fd, msghdr32 *msg, unsigned int flags)
         msghdr32 tmp = *msg;
         tmp.name = &src;
         tmp.namelen = sizeof(src);
+        uint32 requested = 0;
+        iovec32 *rq_iov = (iovec32 *)msg->iov;
+        if (rq_iov != 0 && msg->iovlen <= 32) {
+            for (uint32 i = 0; i < msg->iovlen; ++i)
+                requested += rq_iov[i].len;
+        }
+        char trace[256];
+        int trace_n = snprintf(trace, sizeof(trace),
+            "A2TRACE recvmsg enter fd=%d caller=0x%08x iovlen=%u requested=%u namelen=%u\\n",
+            fd, (uint32)(unsigned long)__builtin_return_address(0),
+            msg->iovlen, requested, msg->namelen);
+        if (trace_n > 0) write(2, trace, (unsigned int)trace_n);
         long rc = raw3(4177, fd, (slong)&tmp, flags);
-        if (rc < 0) return (int)rc;
+        if (rc < 0) {
+            trace_n = snprintf(trace, sizeof(trace),
+                "A2TRACE recvmsg failed rc=%ld errno=%d\\n", rc, *__errno_location());
+            if (trace_n > 0) write(2, trace, (unsigned int)trace_n);
+            return (int)rc;
+        }
+        trace_n = snprintf(trace, sizeof(trace),
+            "A2TRACE recvmsg returned bytes=%ld flags=0x%x\\n", rc, tmp.flags);
+        if (trace_n > 0) write(2, trace, (unsigned int)trace_n);
+        if (msg->iovlen && rq_iov && rq_iov[0].base) {
+            uint8 *bytes = (uint8 *)rq_iov[0].base;
+            uint32 show = rq_iov[0].len < 96 ? rq_iov[0].len : 96;
+            char hex[193];
+            static const char digits[] = "0123456789abcdef";
+            for (uint32 i = 0; i < show; ++i) {
+                hex[i * 2] = digits[bytes[i] >> 4];
+                hex[i * 2 + 1] = digits[bytes[i] & 15];
+            }
+            hex[show * 2] = 0;
+            trace_n = snprintf(trace, sizeof(trace), "A2TRACE recvmsg data=%s\\n", hex);
+            if (trace_n > 0) write(2, trace, (unsigned int)trace_n);
+        }
         if (msg->name != 0) {
             sockaddr_nl32 nl;
             nl.family = AF_NETLINK_LAB;
