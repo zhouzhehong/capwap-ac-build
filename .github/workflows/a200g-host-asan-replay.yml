@@ -61,6 +61,8 @@ jobs:
           # The AC writes its own log to a test-only path, never to /var/log/ac.log.txt.
           sed -i -E 's|^#define[[:space:]]+AC_LOG_FILE_NAME[[:space:]]+".*"$|#define AC_LOG_FILE_NAME "/tmp/a200g-host-asan/ac.log"|' "$SRC/CWAC.h"
           grep -Fq '#define AC_LOG_FILE_NAME "/tmp/a200g-host-asan/ac.log"' "$SRC/CWAC.h"
+          sed -i -E 's|^#define[[:space:]]+CW_RTK_CONF_PATH[[:space:]]+".*"$|#define CW_RTK_CONF_PATH "/tmp/a200g-host-asan/rtk.conf"|' "$SRC/ACRtkVendor.h"
+          grep -Fq '#define CW_RTK_CONF_PATH "/tmp/a200g-host-asan/rtk.conf"' "$SRC/ACRtkVendor.h"
 
           cd "$SRC"
           make clean >/dev/null 2>&1 || true
@@ -77,7 +79,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p /etc/capwap /tmp/a200g-host-asan/work
+          mkdir -p /tmp/a200g-host-asan/work
           {
             echo "rtk_enable=1"
             echo "rtk_slot_layout_complete=1"
@@ -103,12 +105,12 @@ jobs:
                 fi
               done
             done
-          } > /etc/capwap/rtk.conf
+          } > /tmp/a200g-host-asan/rtk.conf
 
           cp source/config.ac source/settings.ac.txt source/root.pem source/server.pem source/client.pem /tmp/a200g-host-asan/work/
           echo "--- synthetic test config (not user WLAN credentials) ---"
-          cat /etc/capwap/rtk.conf
-          sha256sum /etc/capwap/rtk.conf
+          cat /tmp/a200g-host-asan/rtk.conf
+          sha256sum /tmp/a200g-host-asan/rtk.conf
 
       - name: run-real-ap-pcap-asan-retry-rejoin-scenario
         id: replay
