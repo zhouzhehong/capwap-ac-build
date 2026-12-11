@@ -71,7 +71,13 @@ def wait_type(sock, expected_type, timeout, label, async_packets):
 
 
 def collect_type7(sock, duration, initial=None):
+    # CAPWAP fragments after the first one carry a fragment header, not a
+    # repeated Control Message Type field.  In this source tree those
+    # continuation datagrams have byte[11] == 0.  Group them with the most
+    # recently observed Type 7 first fragment while the burst is contiguous.
     packets = list(initial or [])
+    burst_active = any(message_type(p) == 7 for p in packets)
+    last_fragment_at = time.monotonic() if burst_active else 0.0
     deadline = time.monotonic() + duration
     while time.monotonic() < deadline:
         sock.settimeout(max(0.05, deadline - time.monotonic()))
@@ -80,10 +86,31 @@ def collect_type7(sock, duration, initial=None):
         except socket.timeout:
             break
         got = message_type(packet)
+        now = time.monotonic()
         if got == 7:
             packets.append(packet)
-            print(f"CAPTURE Type 7 fragment len={len(packet)} peer={peer}", flush=True)
+            burst_active = True
+            last_fragment_at = now
+            print(
+                f"CAPTURE Type 7 first fragment len={len(packet)} "
+                f"head={packet[:20].hex()} peer={peer}",
+                flush=True,
+            )
+        elif (
+            burst_active
+            and got == 0
+            and len(packet) >= 1024
+            and now - last_fragment_at <= 0.5
+        ):
+            packets.append(packet)
+            last_fragment_at = now
+            print(
+                f"CAPTURE Type 7 continuation fragment len={len(packet)} "
+                f"header_type={got} head={packet[:20].hex()} peer={peer}",
+                flush=True,
+            )
         else:
+            burst_active = False
             print(f"OTHER Type {got} len={len(packet)} while collecting Type 7", flush=True)
     return packets
 
@@ -135,15 +162,17 @@ def main():
 
         initial_type7 = collect_type7(first, 1.5, async_one)
         unique_initial = {hashlib.sha256(p).hexdigest(): p for p in initial_type7}
-        print(f"INITIAL Type7 datagrams={len(initial_type7)} unique={len(unique_initial)}", flush=True)
-        if len(unique_initial) < 4:
+        initial_total = sum(len(p) for p in initial_type7)
+        print(f"INITIAL Type7 fragment datagrams={len(initial_type7)} unique={len(unique_initial)} total_udp_bytes={initial_total}", flush=True)
+        if len(unique_initial) < 4 or initial_total != 5303:
             raise RuntimeError("AC did not emit the expected four Type 7 Configure Update fragments")
 
         retry_packets = []
         print(f"WAITING {args.retry_wait:.1f}s for retained-fragment retransmission", flush=True)
         retry_packets = collect_type7(first, args.retry_wait)
-        print(f"RETRANSMISSION Type7 datagrams={len(retry_packets)}", flush=True)
-        if len(retry_packets) < 4:
+        retry_total = sum(len(p) for p in retry_packets)
+        print(f"RETRANSMISSION Type7 fragment datagrams={len(retry_packets)} total_udp_bytes={retry_total}", flush=True)
+        if len(retry_packets) < 4 or retry_total != 5303:
             raise RuntimeError("Did not observe a complete Type 7 fragment retransmission within the test window")
 
         # A second socket creates the same AP IPv4 with a different UDP port.
@@ -165,6 +194,7 @@ def main():
         required = "closing superseded WTP"
         if required not in log_text:
             raise RuntimeError("AC did not log same-IP/different-port superseded-session cleanup")
+        print("PASS: AC owner worker logged superseded-session cleanup", flush=True)
         if proc.poll() is not None:
             raise RuntimeError(f"AC exited unexpectedly during replay with status {proc.returncode}")
 
