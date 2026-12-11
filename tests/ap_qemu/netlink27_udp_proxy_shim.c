@@ -341,11 +341,6 @@ char *strstr(const char *haystack, const char *needle)
 #define LAB_MTD_FD_MAX 1024
 static uint8 lab_mtd_fd[LAB_MTD_FD_MAX];
 
-extern long open(const char *path, int flags, ...);
-extern int ioctl(int fd, unsigned long request, ...);
-extern int mount(const char *source, const char *target, const char *filesystem,
-                 unsigned long flags, const void *data);
-
 static long raw5(long nr, long p0, long p1, long p2, long p3, long p4)
 {
     register slong v0 __asm__("$2") = nr;
@@ -354,15 +349,14 @@ static long raw5(long nr, long p0, long p1, long p2, long p3, long p4)
     register slong a2 __asm__("$6") = p2;
     register slong a3 __asm__("$7") = p3;
     register slong a4 __asm__("$8") = p4;
-    register slong err __asm__("$9");
     __asm__ volatile(
         "sw $8,16($sp)\\n\\t"
         "syscall"
-        : "+r"(v0), "=r"(err)
-        : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(a4)
+        : "+r"(v0), "+r"(a3)
+        : "r"(a0), "r"(a1), "r"(a2), "r"(a4)
         : "memory");
     /* O32 uses a3 as the error flag; preserve the syscall convention. */
-    if (err != 0) {
+    if (a3 != 0) {
         *__errno_location() = (int)v0;
         return -1;
     }
