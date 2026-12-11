@@ -19,7 +19,6 @@ typedef long slong;
 extern int *__errno_location(void);
 extern int snprintf(char *, unsigned int, const char *, ...);
 extern long write(int, const void *, unsigned int);
-extern void *dlsym(void *, const char *);
 
 #define AF_INET_LAB 2
 #define SOCK_DGRAM_LAB 1 /* MIPS Linux UAPI: SOCK_DGRAM=1, SOCK_STREAM=2 */
@@ -601,69 +600,3 @@ int umount(const char *target)
     }
     return (int)raw3(4022, (slong)target, 0, 0);
 }
-
-
-/*
- * High-level vendor RPC tracing. RTLD_NEXT deliberately resolves to the
- * original libmwopenrpc implementation after this LD_PRELOAD object.
- */
-typedef int (*lab_mw_send_fn)(int, void *);
-typedef int (*lab_mw_rcv_fn)(int, void *, unsigned int, int);
-static lab_mw_send_fn lab_real_mw_send;
-static lab_mw_rcv_fn lab_real_mw_rcv;
-
-int MW_MsgSend(int queue, void *message)
-{
-    if (!lab_real_mw_send)
-        lab_real_mw_send = (lab_mw_send_fn)dlsym((void *)-1, "MW_MsgSend");
-    char line[256];
-    uint32 tid = lab_gettid();
-    uint32 pc = (uint32)(unsigned long)__builtin_return_address(0);
-    int n = snprintf(line, sizeof(line),
-        "A2TRACE MW_MsgSend enter tid=%u queue=%d message=%p caller=0x%08x\n",
-        tid, queue, message, pc);
-    if (n > 0) write(2, line, (unsigned int)n);
-    if (message) {
-        const uint8 *p = (const uint8 *)message;
-        static const char digits[] = "0123456789abcdef";
-        char hex[129];
-        for (unsigned int i=0;i<64;++i) {
-            hex[i*2]=digits[p[i]>>4]; hex[i*2+1]=digits[p[i]&15];
-        }
-        hex[128]=0;
-        n=snprintf(line,sizeof(line),"A2TRACE MW_MsgSend struct64=%s\n",hex);
-        if(n>0)write(2,line,(unsigned int)n);
-    }
-    if (!lab_real_mw_send) {
-        *__errno_location() = 38;
-        return -1;
-    }
-    int rc = lab_real_mw_send(queue, message);
-    n = snprintf(line, sizeof(line),
-        "A2TRACE MW_MsgSend exit tid=%u rc=%d\n", tid, rc);
-    if (n > 0) write(2, line, (unsigned int)n);
-    return rc;
-}
-
-int MW_MsgRcv(int queue, void *buffer, unsigned int capacity, int timeout)
-{
-    if (!lab_real_mw_rcv)
-        lab_real_mw_rcv = (lab_mw_rcv_fn)dlsym((void *)-1, "MW_MsgRcv");
-    char line[256];
-    uint32 tid = lab_gettid();
-    uint32 pc = (uint32)(unsigned long)__builtin_return_address(0);
-    int n = snprintf(line, sizeof(line),
-        "A2TRACE MW_MsgRcv enter tid=%u queue=%d capacity=%u timeout=%d buffer=%p caller=0x%08x\n",
-        tid, queue, capacity, timeout, buffer, pc);
-    if (n > 0) write(2, line, (unsigned int)n);
-    if (!lab_real_mw_rcv) {
-        *__errno_location() = 38;
-        return -1;
-    }
-    int rc = lab_real_mw_rcv(queue, buffer, capacity, timeout);
-    n = snprintf(line, sizeof(line),
-        "A2TRACE MW_MsgRcv exit tid=%u rc=%d\n", tid, rc);
-    if (n > 0) write(2, line, (unsigned int)n);
-    return rc;
-}
-
