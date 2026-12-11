@@ -287,3 +287,47 @@ int close(int fd)
     if (fd >= 0 && fd < MAX_FD) { proxy_fd[fd] = 0; socket_proto[fd] = 0; socket_call_pc[fd] = 0; }
     return (int)raw3(4006, fd, 0, 0);
 }
+
+
+/*
+ * Temporary libc-call tracing for the AP startup lab only.
+ * This logs scanf inputs/results and substring tests around mtd_getinfo.
+ */
+typedef __builtin_va_list lab_va_list;
+extern int vsscanf(const char *, const char *, lab_va_list);
+extern int snprintf(char *, unsigned int, const char *, ...);
+extern long write(int, const void *, unsigned int);
+
+int sscanf(const char *input, const char *format, ...)
+{
+    lab_va_list ap;
+    lab_va_start(ap, format);
+    int rc = vsscanf(input, format, ap);
+    lab_va_end(ap);
+    char line[512];
+    int n = snprintf(line, sizeof(line),
+        "A2TRACE sscanf rc=%d fmt=[%s] line=[%.*s]\\n",
+        rc, format ? format : "(null)", 180, input ? input : "(null)");
+    if (n > 0) write(2, line, (unsigned int)n);
+    return rc;
+}
+
+char *strstr(const char *haystack, const char *needle)
+{
+    if (!haystack || !needle) return 0;
+    const char *found = 0;
+    if (*needle == 0) found = haystack;
+    else {
+        for (const char *p = haystack; *p; ++p) {
+            const char *a = p, *b = needle;
+            while (*a && *b && *a == *b) { ++a; ++b; }
+            if (*b == 0) { found = p; break; }
+        }
+    }
+    char line[512];
+    int n = snprintf(line, sizeof(line),
+        "A2TRACE strstr found=%d needle=[%.*s] line=[%.*s]\\n",
+        found != 0, 80, needle, 180, haystack);
+    if (n > 0) write(2, line, (unsigned int)n);
+    return (char *)found;
+}
