@@ -56,6 +56,10 @@ typedef struct {
 
 static uint8 proxy_fd[MAX_FD];
 static uint32 lab_mwopenrpc_base;
+static uint32 lab_cfg_got_hooked;
+int CFG_Get(unsigned int, unsigned int, void *, unsigned int);
+int CFG_Set_Commit(unsigned int, unsigned int, const void *);
+static void lab_install_cfg_hooks(void);
 static uint32 socket_proto[MAX_FD];
 static uint32 socket_call_pc[MAX_FD];
 static uint8 diag_tx[65535];
@@ -103,8 +107,10 @@ int socket(int domain, int type, int protocol)
         proxy_fd[fd] = (uint8)proxy;
         socket_proto[fd] = (uint32)original_protocol;
         socket_call_pc[fd] = proxy ? (uint32)(unsigned long)__builtin_return_address(0) : 0;
-        if (proxy && socket_call_pc[fd] > 0x2304cU)
+        if (proxy && socket_call_pc[fd] > 0x2304cU) {
             lab_mwopenrpc_base = socket_call_pc[fd] - 0x2304cU;
+            lab_install_cfg_hooks();
+        }
     }
     return (int)fd;
 }
@@ -726,6 +732,35 @@ int IF_DeleteInterface(unsigned int handle)
 
 typedef int (*lab_cfg_get_fn)(unsigned int, unsigned int, void *, unsigned int);
 typedef int (*lab_cfg_set_fn)(unsigned int, unsigned int, const void *);
+
+static void lab_install_cfg_hooks(void)
+{
+    if (!lab_mwopenrpc_base || lab_cfg_got_hooked) return;
+    volatile uint32 *got_get = (volatile uint32 *)(unsigned long)(lab_mwopenrpc_base + 0x0b4c08U);
+    volatile uint32 *got_set = (volatile uint32 *)(unsigned long)(lab_mwopenrpc_base + 0x0b5490U);
+    uint32 old_get = *got_get;
+    uint32 old_set = *got_set;
+    char line[256];
+    int n = snprintf(line, sizeof(line),
+        "A2TRACE cfg_got base=0x%08x get_slot=0x%08x old_get=0x%08x set_slot=0x%08x old_set=0x%08x\n",
+        lab_mwopenrpc_base, (uint32)(unsigned long)got_get, old_get,
+        (uint32)(unsigned long)got_set, old_set);
+    if (n > 0) write(2, line, (unsigned int)n);
+    uint32 real_get = lab_mwopenrpc_base + 0x26f40U;
+    uint32 real_set = lab_mwopenrpc_base + 0x28214U;
+    if ((old_get == real_get || old_get == 0x26f40U) &&
+        (old_set == real_set || old_set == 0x28214U)) {
+        *got_get = (uint32)(unsigned long)&CFG_Get;
+        *got_set = (uint32)(unsigned long)&CFG_Set_Commit;
+        lab_cfg_got_hooked = 1;
+        n = snprintf(line, sizeof(line),
+            "A2TRACE cfg_got_patched get=0x%08x set=0x%08x\n",
+            *got_get, *got_set);
+        if (n > 0) write(2, line, (unsigned int)n);
+    } else {
+        write(2, "A2TRACE cfg_got_not_patched unexpected_originals\n", 49);
+    }
+}
 
 int CFG_Get(unsigned int handle, unsigned int key, void *buffer, unsigned int capacity)
 {
