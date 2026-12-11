@@ -55,6 +55,7 @@ typedef struct {
 } msghdr32;
 
 static uint8 proxy_fd[MAX_FD];
+static uint32 lab_mwopenrpc_base;
 static uint32 socket_proto[MAX_FD];
 static uint32 socket_call_pc[MAX_FD];
 static uint8 diag_tx[65535];
@@ -102,6 +103,8 @@ int socket(int domain, int type, int protocol)
         proxy_fd[fd] = (uint8)proxy;
         socket_proto[fd] = (uint32)original_protocol;
         socket_call_pc[fd] = proxy ? (uint32)(unsigned long)__builtin_return_address(0) : 0;
+        if (proxy && socket_call_pc[fd] > 0x2304cU)
+            lab_mwopenrpc_base = socket_call_pc[fd] - 0x2304cU;
     }
     return (int)fd;
 }
@@ -603,3 +606,55 @@ int umount(const char *target)
     }
     return (int)raw3(4022, (slong)target, 0, 0);
 }
+
+
+/*
+ * High-level call instrumentation without RTLD_NEXT (uClibc 0.9.33.2 has
+ * an RTLD_NEXT limitation in this lab). The base is anchored from the
+ * known MW_MsgCreateQueue -> socket callsite 0x2304c in libmwopenrpc.
+ * These fixed offsets are for this exact archived A200G firmware image.
+ */
+typedef int (*lab_mw_send_fn)(int, void *);
+typedef int (*lab_mw_rcv_fn)(int, void *, unsigned int, int);
+
+int MW_MsgSend(int queue, void *message)
+{
+    uint32 caller_pc; __asm__ volatile("move %0,$31" : "=r"(caller_pc));
+    char line[256];
+    int n=snprintf(line,sizeof(line),
+        "A2TRACE MW_MsgSend enter tid=%u queue=%d message=%p caller=0x%08x base=0x%08x\n",
+        lab_gettid(),queue,message,caller_pc,lab_mwopenrpc_base);
+    if(n>0)write(2,line,(unsigned int)n);
+    if(message) {
+        const uint8 *p=(const uint8 *)message;
+        static const char hx[]="0123456789abcdef";
+        char hex[129];
+        for(unsigned int i=0;i<64;++i){hex[2*i]=hx[p[i]>>4];hex[2*i+1]=hx[p[i]&15];}
+        hex[128]=0;
+        n=snprintf(line,sizeof(line),"A2TRACE MW_MsgSend arg64=%s\n",hex);
+        if(n>0)write(2,line,(unsigned int)n);
+    }
+    if(!lab_mwopenrpc_base){*__errno_location()=38;return -1;}
+    lab_mw_send_fn real=(lab_mw_send_fn)(unsigned long)(lab_mwopenrpc_base+0x23434U);
+    int rc=real(queue,message);
+    n=snprintf(line,sizeof(line),"A2TRACE MW_MsgSend exit tid=%u rc=%d\n",lab_gettid(),rc);
+    if(n>0)write(2,line,(unsigned int)n);
+    return rc;
+}
+
+int MW_MsgRcv(int queue, void *buffer, unsigned int capacity, int timeout)
+{
+    uint32 caller_pc; __asm__ volatile("move %0,$31" : "=r"(caller_pc));
+    char line[256];
+    int n=snprintf(line,sizeof(line),
+        "A2TRACE MW_MsgRcv enter tid=%u queue=%d capacity=%u timeout=%d buffer=%p caller=0x%08x base=0x%08x\n",
+        lab_gettid(),queue,capacity,timeout,buffer,caller_pc,lab_mwopenrpc_base);
+    if(n>0)write(2,line,(unsigned int)n);
+    if(!lab_mwopenrpc_base){*__errno_location()=38;return -1;}
+    lab_mw_rcv_fn real=(lab_mw_rcv_fn)(unsigned long)(lab_mwopenrpc_base+0x231dcU);
+    int rc=real(queue,buffer,capacity,timeout);
+    n=snprintf(line,sizeof(line),"A2TRACE MW_MsgRcv exit tid=%u rc=%d\n",lab_gettid(),rc);
+    if(n>0)write(2,line,(unsigned int)n);
+    return rc;
+}
+
