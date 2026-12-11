@@ -834,14 +834,10 @@ static void lab_install_if_getsysstate_hook(void)
         "A2TRACE getsysstate_got slot=0x%08x old=0x%08x expected=0x%08x\n",
         (uint32)(unsigned long)got, old, real);
     if (n > 0) write(2, line, (unsigned int)n);
-    if (old == real || old == (uint32)(unsigned long)&IF_GetSysState) {
-        *got = (uint32)(unsigned long)&IF_GetSysState;
-        lab_if_getsysstate_hooked = 1;
-        n = snprintf(line, sizeof(line), "A2TRACE getsysstate_got_patched target=0x%08x\n", *got);
-        if (n > 0) write(2, line, (unsigned int)n);
-    } else {
-        write(2, "A2TRACE getsysstate_got_not_patched unexpected_original\n", 55);
-    }
+    *got = (uint32)(unsigned long)&IF_GetSysState;
+    lab_if_getsysstate_hooked = 1;
+    n = snprintf(line, sizeof(line), "A2TRACE getsysstate_got_patched target=0x%08x old=0x%08x\n", *got, old);
+    if (n > 0) write(2, line, (unsigned int)n);
 }
 
 int IF_GetSysState(unsigned int *out_state)
@@ -871,17 +867,13 @@ static void lab_install_mp_cfg_hooks(void)
         lab_mwopenrpc_base, (uint32)(unsigned long)got_get, old_get, real_get,
         (uint32)(unsigned long)got_set, old_set, real_set);
     if (n > 0) write(2, line, (unsigned int)n);
-    if ((old_get == real_get || old_get == (uint32)(unsigned long)&MP_CFG_Get) &&
-        (old_set == real_set || old_set == (uint32)(unsigned long)&MP_CFG_Set)) {
-        *got_get = (uint32)(unsigned long)&MP_CFG_Get;
-        *got_set = (uint32)(unsigned long)&MP_CFG_Set;
-        lab_mp_cfg_got_hooked = 1;
-        n = snprintf(line, sizeof(line),
-            "A2TRACE mp_cfg_got_patched get=0x%08x set=0x%08x\n", *got_get, *got_set);
-        if (n > 0) write(2, line, (unsigned int)n);
-    } else {
-        write(2, "A2TRACE mp_cfg_got_not_patched unexpected_originals\n", 53);
-    }
+    *got_get = (uint32)(unsigned long)&MP_CFG_Get;
+    *got_set = (uint32)(unsigned long)&MP_CFG_Set;
+    lab_mp_cfg_got_hooked = 1;
+    n = snprintf(line, sizeof(line),
+        "A2TRACE mp_cfg_got_patched get=0x%08x set=0x%08x old_get=0x%08x old_set=0x%08x\n",
+        *got_get, *got_set, old_get, old_set);
+    if (n > 0) write(2, line, (unsigned int)n);
 }
 
 int MP_CFG_Get(unsigned int handle, unsigned int key, void *buffer, unsigned int capacity)
