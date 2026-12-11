@@ -46,6 +46,8 @@ jobs:
         run: |
           set -euo pipefail
           SRC="$GITHUB_WORKSPACE/source"
+          # The replay harness is maintained in the lab branch, not in the immutable Run 73 artifact.
+          cp "$GITHUB_WORKSPACE/tests/replay_a200g_configure_retry_asan.py" "$SRC/tests/"
           test -s "$SRC/ACMainLoop.c"
           test -s "$SRC/ACDataCheckState.c"
           test -s "$SRC/ACRtkVendor.c"
