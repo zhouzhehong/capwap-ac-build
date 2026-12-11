@@ -40,6 +40,8 @@ typedef struct {
     uint32 groups;
 } sockaddr_nl32;
 
+typedef struct { void *base; uint32 len; } iovec32;
+
 typedef struct {
     void *name;
     uint32 namelen;
@@ -51,6 +53,9 @@ typedef struct {
 } msghdr32;
 
 static uint8 proxy_fd[MAX_FD];
+static uint32 socket_proto[MAX_FD];
+static uint32 socket_call_pc[MAX_FD];
+static uint8 diag_tx[65535];
 
 static uint16 bswap16(uint16 x)
 {
@@ -90,8 +95,11 @@ int socket(int domain, int type, int protocol)
         protocol = 0;
     }
     long fd = raw3(4183, domain, type, protocol);
-    if (fd >= 0 && fd < MAX_FD)
+    if (fd >= 0 && fd < MAX_FD) {
         proxy_fd[fd] = (uint8)proxy;
+        socket_proto[fd] = (uint32)protocol;
+        socket_call_pc[fd] = proxy ? (uint32)(unsigned long)__builtin_return_address(0) : 0;
+    }
     return (int)fd;
 }
 
@@ -158,10 +166,47 @@ int sendmsg(int fd, const msghdr32 *msg, unsigned int flags)
         dst.port = bswap16((uint16)PROXY_PORT);
         dst.addr = 0x0100007f; /* 127.0.0.1 */
         for (unsigned int i = 0; i < 8; ++i) dst.zero[i] = 0;
+        /*
+         * Diagnostic envelope for the host-side capture tool:
+         * "A2DG" + original Netlink protocol + socket() caller PC +
+         * sendmsg() caller PC. Original iovec bytes follow unchanged.
+         * The guest still sees the original sendmsg byte count.
+         */
+        if (msg->iovlen > 32 || (msg->iovlen && msg->iov == 0)) {
+            *__errno_location() = 22;
+            return -1;
+        }
+        uint32 total = 0;
+        iovec32 *src_iov = (iovec32 *)msg->iov;
+        for (uint32 i = 0; i < msg->iovlen; ++i) {
+            if (src_iov[i].len > 65519U - total) {
+                *__errno_location() = 90;
+                return -1;
+            }
+            uint8 *src = (uint8 *)src_iov[i].base;
+            for (uint32 j = 0; j < src_iov[i].len; ++j)
+                diag_tx[16 + total + j] = src[j];
+            total += src_iov[i].len;
+        }
+        diag_tx[0] = 'A'; diag_tx[1] = '2'; diag_tx[2] = 'D'; diag_tx[3] = 'G';
+        uint32 proto = socket_proto[fd];
+        uint32 sockpc = socket_call_pc[fd];
+        uint32 sendpc = (uint32)(unsigned long)__builtin_return_address(0);
+        for (unsigned int i = 0; i < 4; ++i) {
+            diag_tx[4 + i] = (uint8)(proto >> (8 * i));
+            diag_tx[8 + i] = (uint8)(sockpc >> (8 * i));
+            diag_tx[12 + i] = (uint8)(sendpc >> (8 * i));
+        }
+        iovec32 diag_iov;
+        diag_iov.base = diag_tx;
+        diag_iov.len = total + 16;
         msghdr32 tmp = *msg;
         tmp.name = &dst;
         tmp.namelen = sizeof(dst);
-        return (int)raw3(4179, fd, (slong)&tmp, flags);
+        tmp.iov = &diag_iov;
+        tmp.iovlen = 1;
+        long sent = raw3(4179, fd, (slong)&tmp, flags);
+        return sent < 0 ? (int)sent : (int)(sent - 16);
     }
     return (int)raw3(4179, fd, (slong)msg, flags);
 }
@@ -238,6 +283,6 @@ int getsockopt(int fd, int level, int optname, void *optval, unsigned int *optle
 /* MIPS O32 __NR_close=4006. Clear proxy tracking before fd reuse. */
 int close(int fd)
 {
-    if (fd >= 0 && fd < MAX_FD) proxy_fd[fd] = 0;
+    if (fd >= 0 && fd < MAX_FD) { proxy_fd[fd] = 0; socket_proto[fd] = 0; socket_call_pc[fd] = 0; }
     return (int)raw3(4006, fd, 0, 0);
 }
