@@ -215,6 +215,101 @@ int sendmsg(int fd, const msghdr32 *msg, unsigned int flags)
 }
 
 /* MIPS O32 __NR_recvmsg=4177. */
+
+static long raw6(long nr, long p0, long p1, long p2, long p3, long p4, long p5)
+{
+    register slong v0 __asm__("$2") = nr;
+    register slong a0 __asm__("$4") = p0;
+    register slong a1 __asm__("$5") = p1;
+    register slong a2 __asm__("$6") = p2;
+    register slong a3 __asm__("$7") = p3;
+    register slong a4 __asm__("$8") = p4;
+    register slong a5 __asm__("$9") = p5;
+    __asm__ volatile(
+        "sw $8,16($sp)\n\t"
+        "sw $9,20($sp)\n\t"
+        "syscall"
+        : "+r"(v0), "+r"(a3)
+        : "r"(a0), "r"(a1), "r"(a2), "r"(a4), "r"(a5)
+        : "memory");
+    if (a3 != 0) {
+        *__errno_location() = (int)v0;
+        return -1;
+    }
+    return v0;
+}
+
+static uint32 lab_gettid(void)
+{
+    return (uint32)raw3(4222, 0, 0, 0); /* MIPS O32 __NR_gettid */
+}
+
+int sendto(int fd, const void *buf, unsigned int len, int flags,
+           const void *dest_addr, unsigned int addrlen)
+{
+    if (!is_proxy(fd))
+        return (int)raw6(4180, fd, (slong)buf, len, flags,
+                        (slong)dest_addr, addrlen);
+    if ((len && buf == 0) || len > 65519U) {
+        *__errno_location() = 22;
+        return -1;
+    }
+    sockaddr_in32 dst;
+    dst.family = AF_INET_LAB;
+    dst.port = bswap16((uint16)PROXY_PORT);
+    dst.addr = 0x0100007f;
+    for (unsigned int i = 0; i < 8; ++i) dst.zero[i] = 0;
+    diag_tx[0]='A'; diag_tx[1]='2'; diag_tx[2]='D'; diag_tx[3]='G';
+    uint32 proto=socket_proto[fd];
+    uint32 sockpc=socket_call_pc[fd];
+    uint32 sendpc=(uint32)(unsigned long)__builtin_return_address(0);
+    for (unsigned int i=0;i<4;++i) {
+        diag_tx[4+i]=(uint8)(proto>>(8*i));
+        diag_tx[8+i]=(uint8)(sockpc>>(8*i));
+        diag_tx[12+i]=(uint8)(sendpc>>(8*i));
+    }
+    const uint8 *src=(const uint8 *)buf;
+    for (unsigned int i=0;i<len;++i) diag_tx[16+i]=src[i];
+    char line[256];
+    int n=snprintf(line,sizeof(line),
+       "A2TRACE sendto tid=%u fd=%d len=%u caller=0x%08x head=",
+       lab_gettid(),fd,len,sendpc);
+    if(n>0) write(2,line,(unsigned int)n);
+    uint32 show=len<48?len:48;
+    static const char hex_digits[]="0123456789abcdef";
+    char hex[97];
+    for(uint32 i=0;i<show;++i){hex[2*i]=hex_digits[src[i]>>4];hex[2*i+1]=hex_digits[src[i]&15];}
+    hex[2*show]=0;
+    n=snprintf(line,sizeof(line),"%s\n",hex);
+    if(n>0) write(2,line,(unsigned int)n);
+    long rc=raw6(4180,fd,(slong)diag_tx,len+16,flags,(slong)&dst,sizeof(dst));
+    return rc<0?(int)rc:(int)(rc-16);
+}
+
+int recvfrom(int fd, void *buf, unsigned int len, int flags,
+             void *src_addr, unsigned int *addrlen)
+{
+    if (!is_proxy(fd))
+        return (int)raw6(4176,fd,(slong)buf,len,flags,(slong)src_addr,(slong)addrlen);
+    sockaddr_in32 src;
+    unsigned int srclen=sizeof(src);
+    long rc=raw6(4176,fd,(slong)buf,len,flags,(slong)&src,(slong)&srclen);
+    if(rc<0) return (int)rc;
+    if(src_addr && addrlen) {
+        sockaddr_nl32 nl;
+        nl.family=AF_NETLINK_LAB; nl.pad=0; nl.pid=0; nl.groups=0;
+        uint32 n=*addrlen<sizeof(nl)?*addrlen:sizeof(nl);
+        uint8 *d=(uint8 *)src_addr; const uint8 *q=(const uint8 *)&nl;
+        for(uint32 i=0;i<n;++i)d[i]=q[i];
+        *addrlen=sizeof(nl);
+    }
+    char line[192];
+    int n=snprintf(line,sizeof(line),
+       "A2TRACE recvfrom tid=%u fd=%d bytes=%ld\n",lab_gettid(),fd,rc);
+    if(n>0)write(2,line,(unsigned int)n);
+    return (int)rc;
+}
+
 int recvmsg(int fd, msghdr32 *msg, unsigned int flags)
 {
     if (is_proxy(fd)) {
@@ -234,8 +329,8 @@ int recvmsg(int fd, msghdr32 *msg, unsigned int flags)
         }
         char trace[256];
         int trace_n = snprintf(trace, sizeof(trace),
-            "A2TRACE recvmsg enter fd=%d caller=0x%08x iovlen=%u requested=%u namelen=%u\\n",
-            fd, (uint32)(unsigned long)__builtin_return_address(0),
+            "A2TRACE recvmsg enter tid=%u fd=%d caller=0x%08x iovlen=%u requested=%u namelen=%u\\n",
+            lab_gettid(), fd, (uint32)(unsigned long)__builtin_return_address(0),
             msg->iovlen, requested, msg->namelen);
         if (trace_n > 0) write(2, trace, (unsigned int)trace_n);
         long rc = raw3(4177, fd, (slong)&tmp, flags);
