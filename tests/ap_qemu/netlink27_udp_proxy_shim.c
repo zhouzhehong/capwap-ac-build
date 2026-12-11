@@ -17,6 +17,8 @@ typedef unsigned char uint8;
 typedef long slong;
 
 extern int *__errno_location(void);
+extern int snprintf(char *, unsigned int, const char *, ...);
+extern long write(int, const void *, unsigned int);
 
 #define AF_INET_LAB 2
 #define SOCK_DGRAM_LAB 1 /* MIPS Linux UAPI: SOCK_DGRAM=1, SOCK_STREAM=2 */
