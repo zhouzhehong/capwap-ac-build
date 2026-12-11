@@ -1,0 +1,141 @@
+name: A200G Host ASan Type65009 Replay
+run-name: A200G real-PCAP Configure retry and same-peer re-Join ASan replay
+
+on:
+  push:
+    branches:
+      - lab/a200g-firmware-qemu
+    paths:
+      - .github/workflows/a200g-host-asan-replay.yml
+      - tests/replay_a200g_configure_retry_asan.py
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  host-asan-replay:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - name: checkout-lab-harness
+        uses: actions/checkout@v4
+
+      - name: install-host-build-dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential python3 libnl-3-dev libnl-genl-3-dev libssl-dev
+          gcc --version | head -n 1
+          pkg-config --modversion libnl-3.0
+          pkg-config --modversion openssl
+
+      - name: download-immutable-run73-source
+        uses: actions/download-artifact@v4
+        with:
+          name: capwap-source-tree-for-repair-analysis
+          path: source
+          github-token: \${{ github.token }}
+          repository: \${{ github.repository }}
+          run-id: 48515547719
+
+      - name: verify-source-and-build-host-asan-ac
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/source"
+          test -s "$SRC/ACMainLoop.c"
+          test -s "$SRC/ACDataCheckState.c"
+          test -s "$SRC/ACRtkVendor.c"
+          test -s "$SRC/tests/fixtures/a200g-change-state-real.pcap"
+          test -s "$SRC/tests/replay_a200g_configure_retry_asan.py"
+
+          echo "--- immutable source artifact hash ---"
+          find "$SRC" -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/source-files.sha256"
+          sha256sum "$RUNNER_TEMP/source-files.sha256"
+
+          # The AC writes its own log to a test-only path, never to /var/log/ac.log.txt.
+          sed -i -E 's|^#define[[:space:]]+AC_LOG_FILE_NAME[[:space:]]+".*"$|#define AC_LOG_FILE_NAME "/tmp/a200g-host-asan/ac.log"|' "$SRC/CWAC.h"
+          grep -Fq '#define AC_LOG_FILE_NAME "/tmp/a200g-host-asan/ac.log"' "$SRC/CWAC.h"
+
+          cd "$SRC"
+          make clean >/dev/null 2>&1 || true
+          CFLAGS_HOST="-O1 -g3 -fno-omit-frame-pointer -fsanitize=address,undefined -fcommon -fgnu89-inline -D_GNU_SOURCE -DCW_AC_ONLY_BUILD -DCW_AC_NO_TAP -DCAPWAP_RFC_ENUM=0 -D__UAPI_DEF_ETHHDR=0 -D__uint32_t=uint32_t -D__int32_t=int32_t -D__uint16_t=uint16_t -D__int16_t=int16_t -D__uint8_t=uint8_t -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common -I/usr/include/libnl3"
+          echo "CC=gcc"
+          echo "CFLAGS=$CFLAGS_HOST"
+          echo "CAPWAP_RFC_ENUM=0"
+          make AC -j"$(nproc)" \
+            CC=gcc CAPWAP_RFC_ENUM=0 CAPWAP_ENUM_EXPECTED=0 \
+            CFLAGS="$CFLAGS_HOST" \
+            LDFLAGS="-lssl -lcrypto -lpthread -ldl -fsanitize=address,undefined -D_REENTRANT"
+          file AC
+          ldd AC
+          sha256sum AC
+
+      - name: prepare-isolated-synthetic-rtk-config
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /etc/capwap /tmp/a200g-host-asan/work
+          {
+            echo "rtk_enable=1"
+            echo "rtk_slot_layout_complete=1"
+            echo "ch2g=1"
+            echo "power2g=20"
+            echo "bandwidth2g=3"
+            echo "ch5g=36"
+            echo "power5g=20"
+            echo "bandwidth5g=2"
+            for band in 2g 5g; do
+              for slot in $(seq 0 7); do
+                if [ "$slot" -eq 0 ]; then
+                  echo "wlan\${band}.\${slot}.enable=1"
+                  echo "wlan\${band}.\${slot}.ssid=LAB-\${band}-ONLY"
+                  echo "wlan\${band}.\${slot}.key_type=3"
+                  echo "wlan\${band}.\${slot}.psk_format=2"
+                  echo "wlan\${band}.\${slot}.password=LabOnly-NotForDevice-2026"
+                  echo "wlan\${band}.\${slot}.isolate=0"
+                  echo "wlan\${band}.\${slot}.broadcast=1"
+                  echo "wlan\${band}.\${slot}.charset=0"
+                else
+                  echo "wlan\${band}.\${slot}.enable=0"
+                fi
+              done
+            done
+          } > /etc/capwap/rtk.conf
+
+          cp source/config.ac source/settings.ac.txt source/root.pem source/server.pem source/client.pem /tmp/a200g-host-asan/work/
+          echo "--- synthetic test config (not user WLAN credentials) ---"
+          cat /etc/capwap/rtk.conf
+          sha256sum /etc/capwap/rtk.conf
+
+      - name: run-real-ap-pcap-asan-retry-rejoin-scenario
+        id: replay
+        shell: bash
+        run: |
+          set +e
+          cd "$GITHUB_WORKSPACE/source"
+          python3 tests/replay_a200g_configure_retry_asan.py \
+            --ac "$GITHUB_WORKSPACE/source/AC" \
+            --workdir /tmp/a200g-host-asan/work \
+            --pcap tests/fixtures/a200g-change-state-real.pcap \
+            --retry-wait 13.5 | tee /tmp/a200g-host-asan/replay.log
+          status=\${PIPESTATUS[0]}
+          echo "$status" > "$GITHUB_WORKSPACE/replay_exit_code.txt"
+          exit "$status"
+
+      - name: upload-host-asan-evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a200g-host-asan-configure-retry-rejoin
+          path: |
+            /tmp/a200g-host-asan/
+            source/AC
+            replay_exit_code.txt
+            source/tests/replay_a200g_configure_retry_asan.py
+          if-no-files-found: warn
+          retention-days: 14
