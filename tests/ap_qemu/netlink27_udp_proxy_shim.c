@@ -1,11 +1,11 @@
 /*
  * Isolated QEMU user-mode proxy for the A200G vendor Netlink protocol 27.
  *
- * The firmware is left untouched. For protocol 27 only, this shim maps the
- * guest socket to a loopback UDP socket and translates sockaddr_nl/msghdr
- * at the process boundary. A host-side UDP responder on 127.0.0.1:49027
- * receives the original message bytes. It must implement the vendor service;
- * this shim does not fabricate successful WLAN/configuration results.
+ * The firmware is left untouched. Netlink protocols 26/27/29 are mapped
+ * to a loopback UDP proxy at 127.0.0.1:49027. The QEMU-only test mode stubs
+ * selected platform CFG getters/setters and seeds one WTP-owned startup
+ * context so the original CAPWAP and Type-65009 parser code can execute.
+ * This is not a hardware-driver emulator and cannot prove real WLAN commit.
  *
  * Also handles the vendor SOL_NETLINK option 64 probe with an explicitly
  * synthetic 8-byte zero value so startup exploration can reach sendmsg.
