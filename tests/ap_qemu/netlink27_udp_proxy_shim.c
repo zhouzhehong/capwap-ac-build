@@ -331,3 +331,106 @@ char *strstr(const char *haystack, const char *needle)
     if (n > 0) write(2, line, (unsigned int)n);
     return (char *)found;
 }
+
+
+/* QEMU-only MTD stubs: never use on physical AP hardware. */
+#define LAB_NR_OPEN 4005
+#define LAB_NR_IOCTL 4054
+#define LAB_NR_MOUNT 4021
+#define LAB_MEMGETINFO 0x40204d01UL
+#define LAB_MTD_FD_MAX 1024
+static uint8 lab_mtd_fd[LAB_MTD_FD_MAX];
+
+extern long open(const char *path, int flags, ...);
+extern int ioctl(int fd, unsigned long request, ...);
+extern int mount(const char *source, const char *target, const char *filesystem,
+                 unsigned long flags, const void *data);
+
+static long raw5(long nr, long p0, long p1, long p2, long p3, long p4)
+{
+    register slong v0 __asm__("$2") = nr;
+    register slong a0 __asm__("$4") = p0;
+    register slong a1 __asm__("$5") = p1;
+    register slong a2 __asm__("$6") = p2;
+    register slong a3 __asm__("$7") = p3;
+    register slong a4 __asm__("$8") = p4;
+    register slong err __asm__("$9");
+    __asm__ volatile(
+        "sw $8,16($sp)\\n\\t"
+        "syscall"
+        : "+r"(v0), "=r"(err)
+        : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(a4)
+        : "memory");
+    /* O32 uses a3 as the error flag; preserve the syscall convention. */
+    if (err != 0) {
+        *__errno_location() = (int)v0;
+        return -1;
+    }
+    return v0;
+}
+
+int open(const char *path, int flags, ...)
+{
+    unsigned int mode = 0;
+    if (flags & 0100 /* O_CREAT */) {
+        __builtin_va_list ap;
+        __builtin_va_start(ap, flags);
+        mode = __builtin_va_arg(ap, unsigned int);
+        __builtin_va_end(ap);
+    }
+    long fd = raw3(LAB_NR_OPEN, (slong)path, flags, mode);
+    if (fd >= 0 && fd < LAB_MTD_FD_MAX && path &&
+        path[0] == '/' && path[1] == 'd' && path[2] == 'e' &&
+        path[3] == 'v' && path[4] == '/' && path[5] == 'm' &&
+        path[6] == 't' && path[7] == 'd') {
+        lab_mtd_fd[fd] = 1;
+        char line[192];
+        int n = snprintf(line, sizeof(line),
+            "A2TRACE open MTD path=[%s] fd=%ld\\n", path, fd);
+        if (n > 0) write(2, line, (unsigned int)n);
+    }
+    return (int)fd;
+}
+
+int ioctl(int fd, unsigned long request, ...)
+{
+    __builtin_va_list ap;
+    __builtin_va_start(ap, request);
+    void *arg = __builtin_va_arg(ap, void *);
+    __builtin_va_end(ap);
+
+    if (fd >= 0 && fd < LAB_MTD_FD_MAX && lab_mtd_fd[fd] &&
+        request == LAB_MEMGETINFO && arg != 0) {
+        /* struct mtd_info_user, 32-byte MIPS O32 layout. */
+        uint8 *p = (uint8 *)arg;
+        for (unsigned int i = 0; i < 32; ++i) p[i] = 0;
+        p[0] = 4; /* MTD_NANDFLASH */
+        p[4] = 0x00; p[5] = 0x04; /* MTD_WRITEABLE = 0x400 */
+        p[8] = 0x00; p[9] = 0x00; p[10] = 0x10; p[11] = 0x00; /* 1 MiB */
+        p[12] = 0x00; p[13] = 0x00; p[14] = 0x01; p[15] = 0x00; /* 64 KiB */
+        p[16] = 0x00; p[17] = 0x08; /* 2048-byte page */
+        p[20] = 0x40; /* 64-byte OOB */
+        write(2, "A2TRACE synthetic MEMGETINFO for lab MTD fd\\n", 47);
+        return 0;
+    }
+    return (int)raw3(LAB_NR_IOCTL, fd, (slong)request, (slong)arg);
+}
+
+int mount(const char *source, const char *target, const char *filesystem,
+          unsigned long flags, const void *data)
+{
+    if (source && target && filesystem &&
+        source[0]=='/' && source[1]=='d' && source[2]=='e' && source[3]=='v' &&
+        source[4]=='/' && source[5]=='m' && source[6]=='t' && source[7]=='d' &&
+        source[8]=='b' && source[9]=='l' && source[10]=='o' && source[11]=='c' &&
+        source[12]=='k' && source[13]=='7' &&
+        target[0]=='/' && target[1]=='m' && target[2]=='n' && target[3]=='t' &&
+        target[4]==0 && filesystem[0]=='j' && filesystem[1]=='f' &&
+        filesystem[2]=='f' && filesystem[3]=='s' && filesystem[4]=='2' &&
+        filesystem[5]==0) {
+        write(2, "A2TRACE virtualized JFFS2 mount at /mnt (empty lab directory)\\n", 64);
+        return 0;
+    }
+    return (int)raw5(LAB_NR_MOUNT, (slong)source, (slong)target,
+                     (slong)filesystem, flags, (slong)data);
+}
