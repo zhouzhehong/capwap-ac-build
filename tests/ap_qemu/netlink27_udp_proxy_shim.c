@@ -159,6 +159,7 @@ int getsockname(int fd, void *addr, unsigned int *addrlen)
 /* MIPS O32 __NR_sendmsg=4179. */
 int sendmsg(int fd, const msghdr32 *msg, unsigned int flags)
 {
+    uint32 caller_pc; __asm__ volatile("move %0,$31" : "=r"(caller_pc));
     if (is_proxy(fd)) {
         if (msg == 0) {
             *__errno_location() = 14;
@@ -194,7 +195,7 @@ int sendmsg(int fd, const msghdr32 *msg, unsigned int flags)
         diag_tx[0] = 'A'; diag_tx[1] = '2'; diag_tx[2] = 'D'; diag_tx[3] = 'G';
         uint32 proto = socket_proto[fd];
         uint32 sockpc = socket_call_pc[fd];
-        uint32 sendpc = (uint32)(unsigned long)__builtin_return_address(0);
+        uint32 sendpc = caller_pc;
         for (unsigned int i = 0; i < 4; ++i) {
             diag_tx[4 + i] = (uint8)(proto >> (8 * i));
             diag_tx[8 + i] = (uint8)(sockpc >> (8 * i));
@@ -262,7 +263,7 @@ int sendto(int fd, const void *buf, unsigned int len, int flags,
     diag_tx[0]='A'; diag_tx[1]='2'; diag_tx[2]='D'; diag_tx[3]='G';
     uint32 proto=socket_proto[fd];
     uint32 sockpc=socket_call_pc[fd];
-    uint32 sendpc=(uint32)(unsigned long)__builtin_return_address(0);
+    uint32 sendpc=caller_pc;
     for (unsigned int i=0;i<4;++i) {
         diag_tx[4+i]=(uint8)(proto>>(8*i));
         diag_tx[8+i]=(uint8)(sockpc>>(8*i));
@@ -312,6 +313,7 @@ int recvfrom(int fd, void *buf, unsigned int len, int flags,
 
 int recvmsg(int fd, msghdr32 *msg, unsigned int flags)
 {
+    uint32 caller_pc; __asm__ volatile("move %0,$31" : "=r"(caller_pc));
     if (is_proxy(fd)) {
         if (msg == 0) {
             *__errno_location() = 14;
@@ -330,7 +332,7 @@ int recvmsg(int fd, msghdr32 *msg, unsigned int flags)
         char trace[256];
         int trace_n = snprintf(trace, sizeof(trace),
             "A2TRACE recvmsg enter tid=%u fd=%d caller=0x%08x iovlen=%u requested=%u namelen=%u\\n",
-            lab_gettid(), fd, (uint32)(unsigned long)__builtin_return_address(0),
+            lab_gettid(), fd, caller_pc,
             msg->iovlen, requested, msg->namelen);
         if (trace_n > 0) write(2, trace, (unsigned int)trace_n);
         long rc = raw3(4177, fd, (slong)&tmp, flags);
