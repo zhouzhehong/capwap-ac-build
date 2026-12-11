@@ -135,7 +135,7 @@ static long raw3(long nr, long p0, long p1, long p2)
 int socket(int domain, int type, int protocol)
 {
     int original_protocol = protocol;
-    int proxy = (domain == AF_NETLINK_LAB && (protocol == 27 || protocol == 26));
+    int proxy = (domain == AF_NETLINK_LAB && (protocol == 27 || protocol == 26 || protocol == 29));
     if (proxy) {
         domain = AF_INET_LAB;
         type = SOCK_DGRAM_LAB;
