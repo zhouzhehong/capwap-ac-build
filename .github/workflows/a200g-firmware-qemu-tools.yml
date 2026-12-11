@@ -1,0 +1,54 @@
+name: A200G Firmware QEMU Toolchain
+
+on:
+  push:
+    branches:
+      - lab/a200g-firmware-qemu
+    paths:
+      - .github/workflows/a200g-firmware-qemu-tools.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare-qemu:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Install MIPS user-mode emulator and analysis tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-user-static \
+            gdb-multiarch \
+            binutils-mipsel-linux-gnu \
+            strace \
+            file
+          qemu-mipsel-static --version | head -n 2
+          file "$(command -v qemu-mipsel-static)"
+          gdb-multiarch --version | head -n 1
+
+      - name: Package emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p emulator-tools
+          install -m 0755 "$(command -v qemu-mipsel-static)" emulator-tools/qemu-mipsel-static
+          {
+            echo "Prepared on GitHub Actions ubuntu-22.04"
+            dpkg-query -W qemu-user-static gdb-multiarch binutils-mipsel-linux-gnu
+            echo
+            file emulator-tools/qemu-mipsel-static
+            sha256sum emulator-tools/qemu-mipsel-static
+          } > emulator-tools/BUILD-INFO.txt
+          tar -czf a200g-qemu-mipsel-tools.tar.gz emulator-tools
+
+      - name: Upload QEMU tool artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: a200g-qemu-mipsel-tools
+          path: a200g-qemu-mipsel-tools.tar.gz
+          if-no-files-found: error
+          retention-days: 14
