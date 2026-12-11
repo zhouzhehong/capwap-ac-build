@@ -154,6 +154,11 @@ assert "rtk_store_u32be" in source
 """print("PASS: all 16 H100-compatible interface names, PSK wire type 4, radio mode 0x28 and fixed-rate field match the WTP parser/apply layout")
 """)
 ])
+edit("docs/rtk.conf.example", [
+("# For WPA/WPA2 WLAN: key_type=2/3/4, psk_format=1/2/3, password 8..63 bytes",
+ "# For WPA2-PSK: key_type=3 (legacy alias; AC serializes AP wire type 4) or 4,\\n# psk_format=1/2/3, password 8..63 bytes. Unsupported key_type=2 is rejected.")
+])
+
 edit("docs/A200G_H100_FDF1_PACKET_AUDIT_20261210.md", [
 ("""A200G receiver: two radio blocks, stride 0xA44; eight slots per radio from +0x20, slot stride 0x144; total payload 0x1488. Slot offsets: enable +0x04, SSID +0x29, isolate +0x4C, broadcast +0x50, station count +0x54, key type +0x5C, PSK format +0xB0, password +0xB8, charset +0xFC. AP inverts broadcast before its setter; Run56 wire inversion matches.
 """,
