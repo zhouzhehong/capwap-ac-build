@@ -5,6 +5,7 @@ on:
       - lab/a200g-ap-wtp-packet-capture
     paths:
       - .github/workflows/a200g-qemu-trixie-user-tools.yml
+      - tests/ap_qemu/netlink27_usersock_shim.c
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,14 +15,17 @@ jobs:
     container:
       image: debian:trixie
     steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
       - name: Install current MIPS user-mode emulator
         shell: bash
         run: |
           set -euo pipefail
           apt-get update
-          apt-get install -y --no-install-recommends qemu-user-static file
+          apt-get install -y --no-install-recommends qemu-user-static file gcc-mipsel-linux-gnu binutils-mipsel-linux-gnu
           command -v qemu-mipsel-static
           qemu-mipsel-static --version | head -n 2
+          mipsel-linux-gnu-gcc --version | head -n 1
           file "$(command -v qemu-mipsel-static)"
           sha256sum "$(command -v qemu-mipsel-static)"
       - name: Package tools
@@ -30,9 +34,14 @@ jobs:
           set -euo pipefail
           mkdir -p qemu-trixie
           install -m 0755 "$(command -v qemu-mipsel-static)" qemu-trixie/qemu-mipsel-static
+          mipsel-linux-gnu-gcc -mabi=32 -march=mips32r2 -O2 -fPIC -fno-stack-protector -shared -nostdlib -Wl,-soname,liba200g-netlink27-shim.so -o qemu-trixie/liba200g-netlink27-shim.so tests/ap_qemu/netlink27_usersock_shim.c
+          mipsel-linux-gnu-readelf -d qemu-trixie/liba200g-netlink27-shim.so
+          mipsel-linux-gnu-readelf -Ws qemu-trixie/liba200g-netlink27-shim.so
+          sha256sum qemu-trixie/liba200g-netlink27-shim.so
+          cp tests/ap_qemu/netlink27_usersock_shim.c qemu-trixie/
           {
             cat /etc/os-release
-            dpkg-query -W qemu-user-static qemu-user
+            dpkg-query -W qemu-user-static qemu-user gcc-mipsel-linux-gnu
             qemu-mipsel-static --version | head -n 2
             sha256sum qemu-trixie/qemu-mipsel-static
           } > qemu-trixie/BUILD-INFO.txt
