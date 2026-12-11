@@ -248,6 +248,7 @@ static uint32 lab_gettid(void)
 int sendto(int fd, const void *buf, unsigned int len, int flags,
            const void *dest_addr, unsigned int addrlen)
 {
+    uint32 caller_pc; __asm__ volatile("move %0,$31" : "=r"(caller_pc));
     if (!is_proxy(fd))
         return (int)raw6(4180, fd, (slong)buf, len, flags,
                         (slong)dest_addr, addrlen);
