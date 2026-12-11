@@ -154,4 +154,35 @@ assert "rtk_store_u32be" in source
 """print("PASS: all 16 H100-compatible interface names, PSK wire type 4, radio mode 0x28 and fixed-rate field match the WTP parser/apply layout")
 """)
 ])
+edit("docs/A200G_H100_FDF1_PACKET_AUDIT_20261210.md", [
+("""A200G receiver: two radio blocks, stride 0xA44; eight slots per radio from +0x20, slot stride 0x144; total payload 0x1488. Slot offsets: enable +0x04, SSID +0x29, isolate +0x4C, broadcast +0x50, station count +0x54, key type +0x5C, PSK format +0xB0, password +0xB8, charset +0xFC. AP inverts broadcast before its setter; Run56 wire inversion matches.
+""",
+"""A200G receiver: two radio blocks, stride 0xA44; eight slots per radio from +0x20, slot stride 0x144; total payload 0x1488. Radio header: Wi-Fi enable +0x00, power +0x08, radio mode +0x0C, bandwidth +0x10, channel +0x14, fixed rate +0x18. Slot offsets: enable +0x04, mandatory interface name +0x08 (33 bytes, including disabled slots), SSID +0x29, isolate +0x4C, broadcast +0x50, station-count parameter +0x54, encryption type +0x5C, PSK format +0xB0, PSK auxiliary word +0xB4, password +0xB8, charset +0xFC. AP inverts broadcast before its setter; Run56 wire inversion matches.
+"""),
+("""A200G radio+0x18 is not proven FORCE_SEC. H100 uses its corresponding template word for keepalive, which is not portable proof. Source now calls it RTK_RADIO_WORD_18_UNVERIFIED and preserves zero.
+""",
+"""A200G WTP applies radio+0x18 through CFG_SetWtpFixRate / CFG_SetWtpFixRate5G; it is fixed rate, not FORCE_SEC or keepalive. The source names it RTK_RADIO_FIX_RATE and emits zero by default. H100's radio-mode conversion includes 2.4 GHz 0x0B and 5 GHz 0x28 (40 decimal), not decimal 28.
+
+The A200G parser at 0x439E48 validates the SSID- / 5G-SSID- interface-name prefix for every slot before continuing. It enters the PSK password branch only for wire encryption type 4 (WEP type 1 uses a separate key path). H100 transTypeEncrypt at 0x453C74 maps the observed WPA2/PSK template pair to wire value 4. Existing AC config key_type=3 is retained only as a legacy input alias and is serialized as wire 4; unsupported value 2 is rejected. The slot+0xB4 auxiliary PSK word is explicitly zero pending live template verification.
+""")
+])
+
+edit("docs/A200G_INTEGRATION_STATUS.md", [
+("The key_type=3 / psk_format=2 combination is the reverse-engineered WPA2/AES mapping; the latter defaults to 2 when omitted from rtk.conf.",
+ "Legacy config key_type=3 / psk_format=2 is accepted for compatibility, but the AC serializes A200G's required PSK wire encryption type 4; the cipher selector defaults to 2 when omitted. The WTP parser's PSK password branch is selected only by wire type 4.")
+])
+
+ledger = root / "A200G_REPAIR_NOTES.md"
+ledger_text = ledger.read_text()
+if "Type 65009 H100/A200G wire-field correction" not in ledger_text:
+    ledger.write_text(ledger_text + """
+## 2026-12-11 — Type 65009 H100/A200G wire-field correction (supersedes prior key_type note)
+
+The earlier note describing key_type=3 as the WPA2/AES wire value was imprecise. key_type=3 is retained only as a legacy rtk.conf input alias. The A200G V100R005 WTP parser at 0x439E48 enters the PSK password branch only when the serialized slot field at +0x5C is wire value 4; H100 transTypeEncrypt at 0x453C74 maps the observed WPA2/PSK template pair (2,2) to 4. The AC translates legacy config 3 to wire 4 and rejects unsupported config value 2.
+
+The parser validates the per-slot driver interface name at slot +0x08 for all eight slots on both radios, including disabled slots. The AC emits SSID-1..SSID-8 and 5G-SSID-1..5G-SSID-8 before the disabled-slot early return. Radio header +0x18 is the fixed-rate value consumed by CFG_SetWtpFixRate / CFG_SetWtpFixRate5G, not FORCE_SEC or keepalive. H100's radio-mode conversion includes 2.4 GHz 0x0B and 5 GHz 0x28 (40 decimal); the prior source's decimal 28 was corrected.
+
+The Type 65009 body remains a complete 0x1488-byte snapshot. rtk_enable=0 and rtk_slot_layout_complete=0 remain unchanged. No physical AP was contacted, and no OID 0 or cm save was issued. These are static reverse-engineering/source corrections; Linux/QEMU parser acceptance and physical AP application are separate validation gates.
+""")
+
 print("PASS: Run58 Type 65009 H100 wire-layout patch applied")
