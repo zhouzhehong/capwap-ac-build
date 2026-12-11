@@ -73,7 +73,8 @@ static uint32 socket_call_pc[MAX_FD];
 static uint8 diag_tx[65535];
 /* QEMU-only bootstrap for a WTP-owned global context normally created by
  * the platform configuration service before the AP main loop starts. */
-static uint8 lab_fake_wtp_state[0x4000];
+static uint8 lab_fake_wtp_context[0x100];
+static uint8 lab_fake_wtp_info[0x4000];
 static int lab_fake_wtp_state_ready;
 
 static void lab_init_fake_wtp_state(void)
@@ -81,12 +82,15 @@ static void lab_init_fake_wtp_state(void)
     volatile uint32 *context_slot = (volatile uint32 *)(unsigned long)0x45ff78U;
     if (!lab_fake_wtp_state_ready) {
         if (*context_slot == 0U) {
-            memset(lab_fake_wtp_state, 0, sizeof(lab_fake_wtp_state));
-            *context_slot = (uint32)(unsigned long)lab_fake_wtp_state;
-            char line[160];
+            memset(lab_fake_wtp_context, 0, sizeof(lab_fake_wtp_context));
+            memset(lab_fake_wtp_info, 0, sizeof(lab_fake_wtp_info));
+            *(volatile uint32 *)(void *)lab_fake_wtp_context =
+                (uint32)(unsigned long)lab_fake_wtp_info;
+            *context_slot = (uint32)(unsigned long)lab_fake_wtp_context;
+            char line[192];
             int n = snprintf(line, sizeof(line),
-                "A2TRACE WTP_context_bootstrap slot=0x45ff78 value=0x%08x size=0x4000\\n",
-                *context_slot);
+                "A2TRACE WTP_context_bootstrap slot=0x45ff78 context=0x%08x info=0x%08x size=0x4000\\n",
+                *context_slot, *(volatile uint32 *)(void *)lab_fake_wtp_context);
             if (n > 0) write(2, line, (unsigned int)n);
         }
         lab_fake_wtp_state_ready = 1;
