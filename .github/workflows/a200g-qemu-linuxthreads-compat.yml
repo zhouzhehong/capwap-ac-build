@@ -1,0 +1,48 @@
+name: A200G QEMU MIPS LinuxThreads Compatibility
+on:
+  push:
+    branches:
+      - lab/a200g-wtp-qemu-linuxthreads
+    paths:
+      - .github/workflows/a200g-qemu-linuxthreads-compat.yml
+      - tools/qemu-mipsel-linuxthreads-compat.patch
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-qemu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Install QEMU build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build meson pkg-config libglib2.0-dev libpixman-1-dev python3-venv flex bison libcapstone-dev
+      - name: Download and unpack QEMU 8.2.2
+        run: |
+          set -euo pipefail
+          curl -fsSL https://download.qemu.org/qemu-8.2.2.tar.xz -o qemu.tar.xz
+          echo "QEMU source archive:"
+          sha256sum qemu.tar.xz
+          tar -xf qemu.tar.xz
+          cd qemu-8.2.2
+          patch --batch -p1 < "$GITHUB_WORKSPACE/tools/qemu-mipsel-linuxthreads-compat.patch"
+          grep -n -A12 -B2 'A200G V100R005 WTP ships' linux-user/syscall.c
+      - name: Configure and build MIPS little-endian user emulator
+        run: |
+          set -euo pipefail
+          cd qemu-8.2.2
+          ./configure --target-list=mipsel-linux-user --disable-system --disable-tools --disable-docs --disable-guest-agent --disable-capstone --disable-slirp --disable-fdt --disable-gtk --disable-sdl --disable-vnc --disable-curses --disable-opengl --disable-virglrenderer --disable-werror
+          ninja -C build qemu-mipsel
+          file build/qemu-mipsel
+          ldd build/qemu-mipsel
+          sha256sum build/qemu-mipsel
+          build/qemu-mipsel --version | head -n 2
+      - name: Upload QEMU LinuxThreads compatibility emulator
+        uses: actions/upload-artifact@v4
+        with:
+          name: a200g-qemu-mipsel-linuxthreads-compat
+          path: qemu-8.2.2/build/qemu-mipsel
+          if-no-files-found: error
+          retention-days: 14
