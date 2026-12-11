@@ -168,7 +168,7 @@ The A200G parser at 0x439E48 validates the SSID- / 5G-SSID- interface-name prefi
 ])
 
 edit("docs/A200G_INTEGRATION_STATUS.md", [
-("The key_type=3 / psk_format=2 combination is the reverse-engineered WPA2/AES mapping; the latter defaults to 2 when omitted from rtk.conf.",
+("The \x60key_type=3\x60 / \x60psk_format=2\x60 combination is the reverse-engineered WPA2/AES mapping; the latter defaults to 2 when omitted from \x60rtk.conf\x60.",
  "Legacy config key_type=3 / psk_format=2 is accepted for compatibility, but the AC serializes A200G's required PSK wire encryption type 4; the cipher selector defaults to 2 when omitted. The WTP parser's PSK password branch is selected only by wire type 4.")
 ])
 
