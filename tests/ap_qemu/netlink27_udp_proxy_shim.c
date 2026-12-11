@@ -70,6 +70,14 @@ static void lab_install_cfg_hooks(void);
 static uint32 socket_proto[MAX_FD];
 static uint32 socket_call_pc[MAX_FD];
 static uint8 diag_tx[65535];
+/* QEMU-only SysV shared-memory emulation. Each segment is backed by
+ * MAP_SHARED|MAP_ANONYMOUS so forked WTP processes see the same bytes.
+ * Never use this shim on physical AP hardware. */
+static void *lab_shm_map[16];
+static uint32 lab_shm_size[16];
+static int lab_shm_key[16];
+static uint32 lab_shm_count;
+
 
 static uint16 bswap16(uint16 x)
 {
@@ -286,6 +294,70 @@ static long raw6(long nr, long p0, long p1, long p2, long p3, long p4, long p5)
         return -1;
     }
     return v0;
+}
+
+/* SysV IPC compatibility for QEMU user-mode containers that deny host shmat().
+ * MIPS O32 __NR_mmap2=4210; MIPS MAP_SHARED=0x01, MAP_ANONYMOUS=0x800. */
+int shmget(int key, unsigned int size, int flags)
+{
+    for (uint32 i = 0; i < lab_shm_count; ++i)
+        if (lab_shm_key[i] == key)
+            return (int)i;
+    if (lab_shm_count >= 16U) {
+        *__errno_location() = 28;
+        return -1;
+    }
+    if (size == 0U) size = 4096U;
+    if (size > 16U * 1024U * 1024U) {
+        *__errno_location() = 12;
+        return -1;
+    }
+    uint32 rounded = (size + 4095U) & ~4095U;
+    long mapped = raw6(4210, 0, rounded, 3, 0x801, -1, 0);
+    if (mapped < 0) return -1;
+    uint32 id = lab_shm_count++;
+    lab_shm_map[id] = (void *)(unsigned long)mapped;
+    lab_shm_size[id] = rounded;
+    lab_shm_key[id] = key;
+    char line[192];
+    int n = snprintf(line, sizeof(line),
+        "A2TRACE shmget key=%d size=%u rounded=%u id=%u map=%p flags=0x%x\n",
+        key, size, rounded, id, lab_shm_map[id], flags);
+    if (n > 0) write(2, line, (unsigned int)n);
+    return (int)id;
+}
+
+void *shmat(int shmid, const void *shmaddr, int shmflg)
+{
+    (void)shmaddr;
+    (void)shmflg;
+    if (shmid < 0 || (uint32)shmid >= lab_shm_count || !lab_shm_map[shmid]) {
+        *__errno_location() = 22;
+        return (void *)-1;
+    }
+    char line[160];
+    int n = snprintf(line, sizeof(line),
+        "A2TRACE shmat id=%d map=%p size=%u\n",
+        shmid, lab_shm_map[shmid], lab_shm_size[shmid]);
+    if (n > 0) write(2, line, (unsigned int)n);
+    return lab_shm_map[shmid];
+}
+
+int shmdt(const void *shmaddr)
+{
+    char line[128];
+    int n = snprintf(line, sizeof(line), "A2TRACE shmdt addr=%p\n", shmaddr);
+    if (n > 0) write(2, line, (unsigned int)n);
+    return 0;
+}
+
+int shmctl(int shmid, int cmd, void *buf)
+{
+    (void)buf;
+    char line[128];
+    int n = snprintf(line, sizeof(line), "A2TRACE shmctl id=%d cmd=%d\n", shmid, cmd);
+    if (n > 0) write(2, line, (unsigned int)n);
+    return 0;
 }
 
 static uint32 lab_gettid(void)
