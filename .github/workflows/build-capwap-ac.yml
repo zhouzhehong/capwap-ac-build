@@ -570,7 +570,7 @@ jobs:
           test -s "$PATCH"
           echo "H100 Type 65009 slot-interface patch SHA-256:"
           sha256sum "$PATCH"
-          echo "58941b9bd7a079254f7326555e59ff0a7544421dc447c6deaaa05f84ceccd11a  $PATCH" | sha256sum -c -
+          echo "488297f3a9c2cff9593adcc69cb3b435e9b9f6d5b7dc059106e72e2ff410dc58  $PATCH" | sha256sum -c -
 
           if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
             patch -s -p1 -d "$SRC" < "$PATCH"
