@@ -59,18 +59,6 @@ edit("ACRtkVendor.c", [
                         entry->enable ? 1U : 0U);
         if(!entry->enable) continue;
 
-        /* H100's original AC writes the per-slot driver interface name at
-         * slot+0x08 before the SSID field at slot+0x29. */
-        {
-            char ifname[RTK_SLOT_IFNAME_LEN];
-            if(is5g)
-                (void)snprintf(ifname, sizeof(ifname), "5G-SSID-%u", slot + 1U);
-            else
-                (void)snprintf(ifname, sizeof(ifname), "SSID-%u", slot + 1U);
-            rtk_store_string(payload, slotBase + RTK_SLOT_IFNAME,
-                             RTK_SLOT_IFNAME_LEN, ifname);
-        }
-
         rtk_store_string(payload, slotBase + RTK_SLOT_SSID, 33U, entry->ssid);
 """,
 """        rtk_store_u32be(payload, slotBase + RTK_SLOT_ENABLE,
