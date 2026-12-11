@@ -82,6 +82,9 @@ static int is_proxy(int fd)
 }
 
 
+static long raw3(long nr, long p0, long p1, long p2);
+static uint32 lab_gettid(void);
+
 /* Trace the exact caller that emits the firmware's generic fatal message. */
 long write(int fd, const void *buffer, unsigned int count)
 {
