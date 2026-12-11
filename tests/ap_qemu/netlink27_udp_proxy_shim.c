@@ -147,8 +147,20 @@ int socket(int domain, int type, int protocol)
         proxy_fd[fd] = (uint8)proxy;
         socket_proto[fd] = (uint32)original_protocol;
         socket_call_pc[fd] = proxy ? (uint32)(unsigned long)__builtin_return_address(0) : 0;
-        /* Only the original protocol-27 queue socket anchors libmwopenrpc. */
-        if (proxy && original_protocol == 27 && socket_call_pc[fd] > 0x2304cU) {
+        /* Protocol-29 socket() callsite is libmwopenrpc+0x3104c in this exact
+         * A200G WTP image (confirmed against the mapped ELF base under QEMU).
+         * Protocol 27 retains its independently audited anchor. */
+        if (proxy && original_protocol == 29 && socket_call_pc[fd] > 0x3104cU) {
+            lab_mwopenrpc_base = socket_call_pc[fd] - 0x3104cU;
+            char base_line[160];
+            int base_n = snprintf(base_line, sizeof(base_line),
+                "A2TRACE mwopenrpc_base_from_proto29 base=0x%08x caller=0x%08x offset=0x3104c\n",
+                lab_mwopenrpc_base, socket_call_pc[fd]);
+            if (base_n > 0) write(2, base_line, (unsigned int)base_n);
+            lab_install_cfg_hooks();
+            lab_install_mp_cfg_hooks();
+            lab_install_if_getsysstate_hook();
+        } else if (proxy && original_protocol == 27 && socket_call_pc[fd] > 0x2304cU) {
             lab_mwopenrpc_base = socket_call_pc[fd] - 0x2304cU;
             lab_install_cfg_hooks();
             lab_install_mp_cfg_hooks();
@@ -835,27 +847,13 @@ static void lab_install_if_getsysstate_hook(void)
 int IF_GetSysState(unsigned int *out_state)
 {
     uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
-    char line[256];
-    uint32 before = out_state ? *out_state : 0xffffffffU;
+    if (out_state) *out_state = 1U;
+    char line[192];
     int n = snprintf(line, sizeof(line),
-        "A2TRACE IF_GetSysState enter tid=%u out=%p before=0x%08x caller=0x%08x\n",
-        lab_gettid(), out_state, before, caller);
+        "A2TRACE IF_GetSysState STUB tid=%u state=%u caller=0x%08x\n",
+        lab_gettid(), out_state ? *out_state : 0xffffffffU, caller);
     if (n > 0) write(2, line, (unsigned int)n);
-    if (!lab_mwopenrpc_base) {
-        if (out_state) *out_state = 1U;
-        n = snprintf(line, sizeof(line), "A2TRACE IF_GetSysState stub rc=0 state=%u\n", out_state ? *out_state : 0xffffffffU);
-        if (n > 0) write(2, line, (unsigned int)n);
-        return 0;
-    }
-    typedef int (*fn_t)(unsigned int *);
-    fn_t real = (fn_t)(unsigned long)(lab_mwopenrpc_base + 0x61340U);
-    int rc = real(out_state);
-    uint32 after = out_state ? *out_state : 0xffffffffU;
-    n = snprintf(line, sizeof(line),
-        "A2TRACE IF_GetSysState exit tid=%u rc=%d out=0x%08x\n",
-        lab_gettid(), rc, after);
-    if (n > 0) write(2, line, (unsigned int)n);
-    return rc;
+    return 0;
 }
 
 static void lab_install_mp_cfg_hooks(void)
@@ -888,68 +886,34 @@ static void lab_install_mp_cfg_hooks(void)
 
 int MP_CFG_Get(unsigned int handle, unsigned int key, void *buffer, unsigned int capacity)
 {
-    uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
-    char line[320];
+    if (buffer && capacity) memset(buffer, 0, capacity);
+    char line[192];
     int n = snprintf(line, sizeof(line),
-        "A2TRACE MP_CFG_Get enter tid=%u handle=0x%08x key=0x%08x buffer=%p capacity=%u caller=0x%08x\n",
-        lab_gettid(), handle, key, buffer, capacity, caller);
+        "A2TRACE MP_CFG_Get STUB key=0x%08x capacity=%u rc=0\n", key, capacity);
     if (n > 0) write(2, line, (unsigned int)n);
-    if (!lab_mwopenrpc_base) {
-        if (buffer && capacity) memset(buffer, 0, capacity);
-        n = snprintf(line, sizeof(line), "A2TRACE MP_CFG_Get stub key=0x%08x capacity=%u rc=0\n", key, capacity);
-        if (n > 0) write(2, line, (unsigned int)n);
-        return 0;
-    }
-    typedef int (*fn_t)(unsigned int, unsigned int, void *, unsigned int);
-    fn_t real = (fn_t)(unsigned long)(lab_mwopenrpc_base + 0x35a20U);
-    int rc = real(handle, key, buffer, capacity);
-    n = snprintf(line, sizeof(line),
-        "A2TRACE MP_CFG_Get exit tid=%u key=0x%08x rc=%d data64=", lab_gettid(), key, rc);
-    if (n > 0) write(2, line, (unsigned int)n);
-    if (buffer && capacity) {
-        static const char hx[] = "0123456789abcdef";
-        char hex[129];
-        uint32 show = capacity < 64 ? capacity : 64;
-        const uint8 *p = (const uint8 *)buffer;
-        for (uint32 i = 0; i < show; ++i) { hex[2*i] = hx[p[i] >> 4]; hex[2*i+1] = hx[p[i] & 15]; }
-        hex[2*show] = 0;
-        n = snprintf(line, sizeof(line), "%s\n", hex);
-        if (n > 0) write(2, line, (unsigned int)n);
-    } else {
-        write(2, "(none)\n", 7);
-    }
-    return rc;
+    return 0;
 }
 
 int MP_CFG_Set(unsigned int handle, unsigned int key, const void *value)
 {
-    uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
-    char line[320];
+    char line[256];
     int n = snprintf(line, sizeof(line),
-        "A2TRACE MP_CFG_Set enter tid=%u handle=0x%08x key=0x%08x value=%p caller=0x%08x\n",
-        lab_gettid(), handle, key, value, caller);
+        "A2TRACE MP_CFG_Set STUB handle=0x%08x key=0x%08x value=%p rc=0\n",
+        handle, key, value);
     if (n > 0) write(2, line, (unsigned int)n);
     if (value) {
         static const char hx[] = "0123456789abcdef";
         char hex[129];
         const uint8 *p = (const uint8 *)value;
-        for (uint32 i = 0; i < 64; ++i) { hex[2*i] = hx[p[i] >> 4]; hex[2*i+1] = hx[p[i] & 15]; }
+        for (uint32 i = 0; i < 64; ++i) {
+            hex[2*i] = hx[p[i] >> 4];
+            hex[2*i+1] = hx[p[i] & 15];
+        }
         hex[128] = 0;
         n = snprintf(line, sizeof(line), "A2TRACE MP_CFG_Set value64=%s\n", hex);
         if (n > 0) write(2, line, (unsigned int)n);
     }
-    if (!lab_mwopenrpc_base) {
-        n = snprintf(line, sizeof(line), "A2TRACE MP_CFG_Set stub key=0x%08x rc=0\n", key);
-        if (n > 0) write(2, line, (unsigned int)n);
-        return 0;
-    }
-    typedef int (*fn_t)(unsigned int, unsigned int, const void *);
-    fn_t real = (fn_t)(unsigned long)(lab_mwopenrpc_base + 0x349d0U);
-    int rc = real(handle, key, value);
-    n = snprintf(line, sizeof(line),
-        "A2TRACE MP_CFG_Set exit tid=%u key=0x%08x rc=%d\n", lab_gettid(), key, rc);
-    if (n > 0) write(2, line, (unsigned int)n);
-    return rc;
+    return 0;
 }
 
 static void lab_log_vlan_got(void)
@@ -979,56 +943,30 @@ static void lab_log_vlan_got(void)
 
 int IF_VlanInit(unsigned int handle)
 {
-    uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
-    lab_log_vlan_got();
-    char line[192];
-    int n=snprintf(line,sizeof(line),"A2TRACE IF_VlanInit enter handle=0x%08x caller=0x%08x\n",handle,caller);
-    if(n>0)write(2,line,(unsigned int)n);
-    if(!lab_mwopenrpc_base){*__errno_location()=38;return -1;}
-    lab_onearg_fn real=(lab_onearg_fn)(unsigned long)(lab_mwopenrpc_base+0x62170U);
-    int rc=real(handle);
-    n=snprintf(line,sizeof(line),"A2TRACE IF_VlanInit exit handle=0x%08x rc=%d\n",handle,rc);
-    if(n>0)write(2,line,(unsigned int)n);
-    return rc;
+    char line[128];
+    int n = snprintf(line, sizeof(line),
+        "A2TRACE IF_VlanInit STUB handle=0x%08x rc=0\n", handle);
+    if (n > 0) write(2, line, (unsigned int)n);
+    return 0;
 }
 
 int IF_InitInterface(unsigned int handle)
 {
-    uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
-    char line[192];
-    int n=snprintf(line,sizeof(line),"A2TRACE IF_InitInterface enter handle=0x%08x caller=0x%08x\n",handle,caller);
-    if(n>0)write(2,line,(unsigned int)n);
-    if(!lab_mwopenrpc_base) {
-        n=snprintf(line,sizeof(line),"A2TRACE IF_InitInterface stub handle=0x%08x rc=0\n",handle);
-        if(n>0)write(2,line,(unsigned int)n);
-        return 0;
-    }
-    lab_onearg_fn real=(lab_onearg_fn)(unsigned long)(lab_mwopenrpc_base+0x5a7c0U);
-    int rc=real(handle);
-    n=snprintf(line,sizeof(line),"A2TRACE IF_InitInterface exit handle=0x%08x rc=%d\n",handle,rc);
-    if(n>0)write(2,line,(unsigned int)n);
-    return rc;
+    char line[128];
+    int n = snprintf(line, sizeof(line),
+        "A2TRACE IF_InitInterface STUB handle=0x%08x rc=0\n", handle);
+    if (n > 0) write(2, line, (unsigned int)n);
+    return 0;
 }
 
 int IF_DeleteInterface(unsigned int handle)
 {
-    uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
-    char line[192];
-    int n=snprintf(line,sizeof(line),"A2TRACE IF_DeleteInterface enter handle=0x%08x caller=0x%08x\n",handle,caller);
-    if(n>0)write(2,line,(unsigned int)n);
-    if(!lab_mwopenrpc_base) {
-        n=snprintf(line,sizeof(line),"A2TRACE IF_DeleteInterface stub handle=0x%08x rc=0\n",handle);
-        if(n>0)write(2,line,(unsigned int)n);
-        return 0;
-    }
-    lab_onearg_fn real=(lab_onearg_fn)(unsigned long)(lab_mwopenrpc_base+0x5ff70U);
-    int rc=real(handle);
-    n=snprintf(line,sizeof(line),"A2TRACE IF_DeleteInterface exit handle=0x%08x rc=%d\n",handle,rc);
-    if(n>0)write(2,line,(unsigned int)n);
-    return rc;
+    char line[128];
+    int n = snprintf(line, sizeof(line),
+        "A2TRACE IF_DeleteInterface STUB handle=0x%08x rc=0\n", handle);
+    if (n > 0) write(2, line, (unsigned int)n);
+    return 0;
 }
-
-
 
 typedef int (*lab_cfg_get_fn)(unsigned int, unsigned int, void *, unsigned int);
 typedef int (*lab_cfg_set_fn)(unsigned int, unsigned int, const void *);
@@ -1066,26 +1004,23 @@ static void lab_install_cfg_hooks(void)
 
 int CFG_Get(unsigned int handle, unsigned int key, void *buffer, unsigned int capacity)
 {
-    uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
-    char line[256];
-    int n=snprintf(line,sizeof(line),
-        "A2TRACE CFG_Get enter handle=0x%08x key=0x%08x capacity=%u buffer=%p caller=0x%08x\n",
-        handle,key,capacity,buffer,caller);
-    if(n>0)write(2,line,(unsigned int)n);
-    if(!lab_mwopenrpc_base){
-        if(buffer && capacity) memset(buffer,0,capacity);
-        n=snprintf(line,sizeof(line),"A2TRACE CFG_Get stub key=0x%08x capacity=%u rc=0\n",key,capacity);
-        if(n>0)write(2,line,(unsigned int)n);
-        return 0;
-    }
-    lab_cfg_get_fn real=(lab_cfg_get_fn)(unsigned long)(lab_mwopenrpc_base+0x26f40U);
-    int rc=real(handle,key,buffer,capacity);
-    n=snprintf(line,sizeof(line),"A2TRACE CFG_Get exit key=0x%08x rc=%d\n",key,rc);
-    if(n>0)write(2,line,(unsigned int)n);
-    return rc;
+    if (buffer && capacity) memset(buffer, 0, capacity);
+    char line[192];
+    int n = snprintf(line, sizeof(line),
+        "A2TRACE CFG_Get STUB key=0x%08x capacity=%u rc=0\n", key, capacity);
+    if (n > 0) write(2, line, (unsigned int)n);
+    return 0;
 }
 
 int CFG_Set_Commit(unsigned int handle, unsigned int key, const void *value)
+{
+    char line[192];
+    int n = snprintf(line, sizeof(line),
+        "A2TRACE CFG_Set_Commit STUB handle=0x%08x key=0x%08x value=%p rc=0\n",
+        handle, key, value);
+    if (n > 0) write(2, line, (unsigned int)n);
+    return 0;
+}
 {
     uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
     char line[256];
