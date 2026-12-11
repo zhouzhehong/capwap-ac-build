@@ -19,7 +19,7 @@ jobs:
         run: |
           set -euo pipefail
           apt-get update
-          apt-get install -y --no-install-recommends qemu-user-static
+          apt-get install -y --no-install-recommends qemu-user-static file
           command -v qemu-mipsel-static
           qemu-mipsel-static --version | head -n 2
           file "$(command -v qemu-mipsel-static)"
