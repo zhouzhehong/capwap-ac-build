@@ -147,14 +147,14 @@ int socket(int domain, int type, int protocol)
         proxy_fd[fd] = (uint8)proxy;
         socket_proto[fd] = (uint32)original_protocol;
         socket_call_pc[fd] = proxy ? (uint32)(unsigned long)__builtin_return_address(0) : 0;
-        /* Protocol-29 socket() callsite is libmwopenrpc+0x2204c in this exact
+        /* Protocol-29 socket() callsite is libmwopenrpc+0x2304c in this exact
          * A200G WTP image (confirmed against the mapped ELF base under QEMU).
          * Protocol 27 retains its independently audited anchor. */
-        if (proxy && original_protocol == 29 && socket_call_pc[fd] > 0x2204cU) {
-            lab_mwopenrpc_base = socket_call_pc[fd] - 0x2204cU;
+        if (proxy && original_protocol == 29 && socket_call_pc[fd] > 0x2304cU) {
+            lab_mwopenrpc_base = socket_call_pc[fd] - 0x2304cU;
             char base_line[160];
             int base_n = snprintf(base_line, sizeof(base_line),
-                "A2TRACE mwopenrpc_base_from_proto29 base=0x%08x caller=0x%08x offset=0x2204c\n",
+                "A2TRACE mwopenrpc_base_from_proto29 base=0x%08x caller=0x%08x offset=0x2304c\n",
                 lab_mwopenrpc_base, socket_call_pc[fd]);
             if (base_n > 0) write(2, base_line, (unsigned int)base_n);
             lab_install_cfg_hooks();
@@ -868,11 +868,14 @@ static void lab_install_mp_cfg_hooks(void)
         (uint32)(unsigned long)got_set, old_set, real_set);
     if (n > 0) write(2, line, (unsigned int)n);
     *got_get = (uint32)(unsigned long)&MP_CFG_Get;
-    *got_set = (uint32)(unsigned long)&MP_CFG_Set;
+    /* Leave the original MP_CFG_Set implementation intact. It creates the
+     * WTP's internal config object and is proxied to the host netlink driver
+     * emulator; replacing it with a no-op leaves the WTP global config pointer
+     * NULL and crashes during startup. */
     lab_mp_cfg_got_hooked = 1;
     n = snprintf(line, sizeof(line),
-        "A2TRACE mp_cfg_got_patched get=0x%08x set=0x%08x old_get=0x%08x old_set=0x%08x\n",
-        *got_get, *got_set, old_get, old_set);
+        "A2TRACE mp_cfg_get_got_patched get=0x%08x old_get=0x%08x set_left_real=0x%08x\n",
+        *got_get, old_get, old_set);
     if (n > 0) write(2, line, (unsigned int)n);
 }
 
