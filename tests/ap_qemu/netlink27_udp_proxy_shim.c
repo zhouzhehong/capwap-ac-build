@@ -71,6 +71,28 @@ static void lab_install_cfg_hooks(void);
 static uint32 socket_proto[MAX_FD];
 static uint32 socket_call_pc[MAX_FD];
 static uint8 diag_tx[65535];
+/* QEMU-only bootstrap for a WTP-owned global context normally created by
+ * the platform configuration service before the AP main loop starts. */
+static uint8 lab_fake_wtp_state[0x4000];
+static int lab_fake_wtp_state_ready;
+
+static void lab_init_fake_wtp_state(void)
+{
+    volatile uint32 *context_slot = (volatile uint32 *)(unsigned long)0x45ff78U;
+    if (!lab_fake_wtp_state_ready) {
+        if (*context_slot == 0U) {
+            memset(lab_fake_wtp_state, 0, sizeof(lab_fake_wtp_state));
+            *context_slot = (uint32)(unsigned long)lab_fake_wtp_state;
+            char line[160];
+            int n = snprintf(line, sizeof(line),
+                "A2TRACE WTP_context_bootstrap slot=0x45ff78 value=0x%08x size=0x4000\\n",
+                *context_slot);
+            if (n > 0) write(2, line, (unsigned int)n);
+        }
+        lab_fake_wtp_state_ready = 1;
+    }
+}
+
 /* QEMU-only SysV shared-memory emulation. Each segment is backed by
  * MAP_SHARED|MAP_ANONYMOUS so forked WTP processes see the same bytes.
  * Never use this shim on physical AP hardware. */
@@ -881,6 +903,7 @@ static void lab_install_mp_cfg_hooks(void)
 
 int MP_CFG_Get(unsigned int handle, unsigned int key, void *buffer, unsigned int capacity)
 {
+    lab_init_fake_wtp_state();
     if (buffer && capacity) memset(buffer, 0, capacity);
     char line[192];
     int n = snprintf(line, sizeof(line),
@@ -999,6 +1022,7 @@ static void lab_install_cfg_hooks(void)
 
 int CFG_Get(unsigned int handle, unsigned int key, void *buffer, unsigned int capacity)
 {
+    lab_init_fake_wtp_state();
     if (buffer && capacity) memset(buffer, 0, capacity);
     char line[192];
     int n = snprintf(line, sizeof(line),
