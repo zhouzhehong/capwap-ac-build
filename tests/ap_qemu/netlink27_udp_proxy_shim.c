@@ -736,15 +736,17 @@ typedef int (*lab_cfg_set_fn)(unsigned int, unsigned int, const void *);
 static void lab_install_cfg_hooks(void)
 {
     if (!lab_mwopenrpc_base || lab_cfg_got_hooked) return;
-    volatile uint32 *got_get = (volatile uint32 *)(unsigned long)(lab_mwopenrpc_base + 0x0b4c08U);
-    volatile uint32 *got_set = (volatile uint32 *)(unsigned long)(lab_mwopenrpc_base + 0x0b5490U);
+    /* IF_VlanInit entry builds gp = lib_base + 0xB2A10. */
+    volatile uint32 *got_get = (volatile uint32 *)(unsigned long)(lab_mwopenrpc_base + 0x0aac08U);
+    volatile uint32 *got_set = (volatile uint32 *)(unsigned long)(lab_mwopenrpc_base + 0x0ab490U);
     uint32 old_get = *got_get;
     uint32 old_set = *got_set;
     char line[256];
     int n = snprintf(line, sizeof(line),
-        "A2TRACE cfg_got base=0x%08x get_slot=0x%08x old_get=0x%08x set_slot=0x%08x old_set=0x%08x\n",
+        "A2TRACE cfg_got base=0x%08x get_slot=0x%08x old_get=0x%08x set_slot=0x%08x old_set=0x%08x expected_get=0x%08x expected_set=0x%08x\n",
         lab_mwopenrpc_base, (uint32)(unsigned long)got_get, old_get,
-        (uint32)(unsigned long)got_set, old_set);
+        (uint32)(unsigned long)got_set, old_set,
+        lab_mwopenrpc_base + 0x26f40U, lab_mwopenrpc_base + 0x28214U);
     if (n > 0) write(2, line, (unsigned int)n);
     uint32 real_get = lab_mwopenrpc_base + 0x26f40U;
     uint32 real_set = lab_mwopenrpc_base + 0x28214U;
