@@ -1,36 +1,48 @@
-# Cache status — 2026-12-11
+# Reverse-cache status — 2026-12-11
 
-## Persisted in this public repository
+## Persisted and read-back verified on GitHub
 
-- Reverse-cache directory structure and handling rules.
-- Source firmware archive SHA-256 values.
-- Reference sizes, architecture and SHA-256 values for extracted H100 AC, H200 AC and A200G WTP ELF files.
-- The Phase 03 checkpoint is stored at `H3C_AC_REVERSE_PHASE03_CHECKPOINT_20261211.md` in the repository root.
+Repository: zhouzhehong/capwap-ac-build
+Cache root: reverse-cache/
 
-## Not uploaded
+- Five existing reverse-engineering / engineering reports copied from the Library into reverse-cache/reports/.
+- Phase 02 Join Request findings saved as a continuity checkpoint under reverse-cache/checkpoints/.
+- Phase 03 unresolved model-list source checkpoint copied under reverse-cache/checkpoints/; Phase 03 remains incomplete.
+- reverse-cache/analysis-index.md created to locate the preserved reports and restart point.
+- Firmware ZIP and extracted firmware-image BIN SHA-256 values recorded in reverse-cache/manifest/firmware-and-elf-manifest.md.
+- All saved report/checkpoint/index/manifest files were fetched back from GitHub after writing to verify their presence.
 
-- H100 `/bin/AC`
-- H200 `/bin/AC`
-- A200G `/bin/WTP`
-- Extracted proprietary H3C shared libraries
-- Complete vendor firmware root filesystems
-- Full vendor disassembly dumps
+## Current-container files found
 
-Reason: this repository is public. The binaries are vendor firmware artifacts, so the public cache stores their hashes and metadata only.
+The following source input files remain available in the current container:
+- H100 V100R016 ZIP and extracted firmware image BIN.
+- H200 V100R006 ZIP and extracted firmware image BIN.
+- A200G V100R005 ZIP and extracted firmware image BIN.
+- Existing H100/H200 static audit Markdown.
 
-## Blocker for a persistent binary cache
+Their current SHA-256 values are recorded in the manifest. These firmware archives and image BINs have not been uploaded to this public repository in this backup pass.
 
-A private repository is needed for the original compiled vendor binaries and extracted rootfs artifacts. The available GitHub connection in this session has permission to push to existing repositories, but exposes no operation to create a repository or change visibility. Once a private repository exists, its URL can be used to place the binary cache there.
+## Not yet preserved as raw reverse-engineering outputs
 
-## Next actions
+A fresh container inventory found no extracted primary executables or raw disassembly outputs:
+- H100 /bin/AC
+- H200 /bin/AC
+- A200G /bin/WTP
+- AC_H100_load0_disasm.txt
+- WTP_full_disasm.txt
+- full dynamic symbol and relocation dumps
 
-1. Create a private repository dedicated to firmware reverse-engineering cache.
-2. Upload the three original firmware ZIPs or, preferably, the extracted primary ELF files plus required dependent libraries.
-3. Store each firmware family in separate paths:
-   - `inputs/H100-V100R016/`
-   - `inputs/H200-V100R006/`
-   - `inputs/A200G-V100R005/`
-4. Store generated reports and disassembly artifacts under `analysis/`, with hashes and tool versions.
-5. Resume Phase 03 from `ctx+0x2CC8` list initialization and its dataflow to `WTP-record+0x68`.
+The executable ELF hashes listed in the manifest are reference values from the previous static audit, not freshly re-extracted in this session. They remain to be revalidated.
 
-No openCAPWAP production source was changed.
+The current environment has llvm-objdump, objdump and readelf, but no unsquashfs/sasquatch, no loop devices, and no SquashFS extraction utility. A prior package-manager installation attempt timed out. The firmware image BINs themselves are present and hash-verified; this is an extraction-tool limitation, not evidence of corrupt firmware.
+
+## Next recovery steps
+
+1. Restore a SquashFS extractor in the analysis environment.
+2. Extract H100/H200 AC and A200G WTP; verify the extracted ELF hashes.
+3. Generate complete per-firmware disassembly, dynamic symbols, relocations and relevant strings/xrefs.
+4. Store those derived text artifacts under reverse-cache/disassembly/, reverse-cache/symbols/, reverse-cache/relocations/, each with SHA-256 and tool/version notes.
+5. Resume Phase 03 from ctx+0x2CC8 list initialization and its dataflow to WTP-record+0x68.
+6. Do not repeat Phase 02 unless a newly discovered dataflow directly requires targeted rechecking.
+
+No openCAPWAP production source was modified. No original H100/H200 AC runtime execution or new physical AP test was performed.
