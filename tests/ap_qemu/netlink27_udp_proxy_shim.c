@@ -722,3 +722,40 @@ int IF_DeleteInterface(unsigned int handle)
     return rc;
 }
 
+
+
+typedef int (*lab_cfg_get_fn)(unsigned int, unsigned int, void *, unsigned int);
+typedef int (*lab_cfg_set_fn)(unsigned int, unsigned int, const void *);
+
+int CFG_Get(unsigned int handle, unsigned int key, void *buffer, unsigned int capacity)
+{
+    uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
+    char line[256];
+    int n=snprintf(line,sizeof(line),
+        "A2TRACE CFG_Get enter handle=0x%08x key=0x%08x capacity=%u buffer=%p caller=0x%08x\n",
+        handle,key,capacity,buffer,caller);
+    if(n>0)write(2,line,(unsigned int)n);
+    if(!lab_mwopenrpc_base){*__errno_location()=38;return -1;}
+    lab_cfg_get_fn real=(lab_cfg_get_fn)(unsigned long)(lab_mwopenrpc_base+0x26f40U);
+    int rc=real(handle,key,buffer,capacity);
+    n=snprintf(line,sizeof(line),"A2TRACE CFG_Get exit key=0x%08x rc=%d\n",key,rc);
+    if(n>0)write(2,line,(unsigned int)n);
+    return rc;
+}
+
+int CFG_Set_Commit(unsigned int handle, unsigned int key, const void *value)
+{
+    uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
+    char line[256];
+    int n=snprintf(line,sizeof(line),
+        "A2TRACE CFG_Set_Commit enter handle=0x%08x key=0x%08x value=%p caller=0x%08x\n",
+        handle,key,value,caller);
+    if(n>0)write(2,line,(unsigned int)n);
+    if(!lab_mwopenrpc_base){*__errno_location()=38;return -1;}
+    lab_cfg_set_fn real=(lab_cfg_set_fn)(unsigned long)(lab_mwopenrpc_base+0x28214U);
+    int rc=real(handle,key,value);
+    n=snprintf(line,sizeof(line),"A2TRACE CFG_Set_Commit exit key=0x%08x rc=%d\n",key,rc);
+    if(n>0)write(2,line,(unsigned int)n);
+    return rc;
+}
+
