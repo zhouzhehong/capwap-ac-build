@@ -1,0 +1,43 @@
+name: A200G QEMU 24.04 User-Mode Tools
+on:
+  push:
+    branches:
+      - lab/a200g-ap-wtp-packet-capture
+    paths:
+      - .github/workflows/a200g-qemu-24-user-tools.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prepare-qemu:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install current MIPS user-mode emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static gdb-multiarch
+          qemu-mipsel-static --version | head -n 2
+          file "$(command -v qemu-mipsel-static)"
+          sha256sum "$(command -v qemu-mipsel-static)"
+      - name: Package tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p qemu24
+          install -m 0755 "$(command -v qemu-mipsel-static)" qemu24/qemu-mipsel-static
+          {
+            lsb_release -a 2>&1 || true
+            dpkg-query -W qemu-user-static gdb-multiarch
+            qemu-mipsel-static --version | head -n 2
+            sha256sum qemu24/qemu-mipsel-static
+          } > qemu24/BUILD-INFO.txt
+          tar -czf a200g-qemu24-tools.tar.gz qemu24
+      - name: Upload emulator
+        uses: actions/upload-artifact@v4
+        with:
+          name: a200g-qemu24-user-tools
+          path: a200g-qemu24-tools.tar.gz
+          if-no-files-found: error
+          retention-days: 14
