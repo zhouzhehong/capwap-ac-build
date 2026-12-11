@@ -301,9 +301,9 @@ extern long write(int, const void *, unsigned int);
 int sscanf(const char *input, const char *format, ...)
 {
     lab_va_list ap;
-    lab_va_start(ap, format);
+    __builtin_va_start(ap, format);
     int rc = vsscanf(input, format, ap);
-    lab_va_end(ap);
+    __builtin_va_end(ap);
     char line[512];
     int n = snprintf(line, sizeof(line),
         "A2TRACE sscanf rc=%d fmt=[%s] line=[%.*s]\\n",
