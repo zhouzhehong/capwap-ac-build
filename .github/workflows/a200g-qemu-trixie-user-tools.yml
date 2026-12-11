@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/a200g-qemu-trixie-user-tools.yml
       - tests/ap_qemu/netlink27_usersock_shim.c
+      - tests/ap_qemu/netlink27_udp_proxy_shim.c
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,6 +36,11 @@ jobs:
           mkdir -p qemu-trixie
           install -m 0755 "$(command -v qemu-mipsel-static)" qemu-trixie/qemu-mipsel-static
           mipsel-linux-gnu-gcc -mabi=32 -march=mips32r2 -O2 -fPIC -fno-stack-protector -shared -nostdlib -Wl,-soname,liba200g-netlink27-shim.so -Wl,--hash-style=sysv -o qemu-trixie/liba200g-netlink27-shim.so tests/ap_qemu/netlink27_usersock_shim.c
+          mipsel-linux-gnu-gcc -mabi=32 -march=mips32r2 -O2 -fPIC -fno-stack-protector -shared -nostdlib -Wl,-soname,liba200g-netlink27-udp-proxy.so -Wl,--hash-style=sysv -o qemu-trixie/liba200g-netlink27-udp-proxy.so tests/ap_qemu/netlink27_udp_proxy_shim.c
+          mipsel-linux-gnu-readelf -d qemu-trixie/liba200g-netlink27-udp-proxy.so | grep -q '(HASH)'
+          mipsel-linux-gnu-readelf -Ws qemu-trixie/liba200g-netlink27-udp-proxy.so
+          sha256sum qemu-trixie/liba200g-netlink27-udp-proxy.so
+          cp tests/ap_qemu/netlink27_udp_proxy_shim.c qemu-trixie/
           mipsel-linux-gnu-readelf -d qemu-trixie/liba200g-netlink27-shim.so
           mipsel-linux-gnu-readelf -d qemu-trixie/liba200g-netlink27-shim.so | grep -q '(HASH)' || { echo 'ERROR: legacy DT_HASH missing'; exit 1; }
           mipsel-linux-gnu-readelf -Ws qemu-trixie/liba200g-netlink27-shim.so
