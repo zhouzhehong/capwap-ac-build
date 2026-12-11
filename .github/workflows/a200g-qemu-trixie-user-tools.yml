@@ -35,6 +35,13 @@ jobs:
           set -euo pipefail
           mkdir -p qemu-trixie
           install -m 0755 "$(command -v qemu-mipsel-static)" qemu-trixie/qemu-mipsel-static
+          install -m 0755 "$(command -v mipsel-linux-gnu-objdump)" qemu-trixie/mipsel-linux-gnu-objdump
+          mkdir -p qemu-trixie/host-libs
+          ldd "$(command -v mipsel-linux-gnu-objdump)" | awk '/=> \\// {print $3} /^\\// {print $1}' | sort -u | while read -r lib; do
+            [ -f "$lib" ] && install -m 0644 "$lib" "qemu-trixie/host-libs/$(basename "$lib")"
+          done
+          ldd "$(command -v mipsel-linux-gnu-objdump)" > qemu-trixie/OBJDUMP-LDD.txt
+          mipsel-linux-gnu-objdump --version > qemu-trixie/OBJDUMP-VERSION.txt
           mipsel-linux-gnu-gcc -mabi=32 -march=mips32r2 -O2 -fPIC -fno-stack-protector -shared -nostdlib -Wl,-soname,liba200g-netlink27-shim.so -Wl,--hash-style=sysv -o qemu-trixie/liba200g-netlink27-shim.so tests/ap_qemu/netlink27_usersock_shim.c
           mipsel-linux-gnu-gcc -mabi=32 -march=mips32r2 -O2 -fPIC -fno-stack-protector -shared -nostdlib -Wl,-soname,liba200g-netlink27-udp-proxy.so -Wl,--hash-style=sysv -o qemu-trixie/liba200g-netlink27-udp-proxy.so tests/ap_qemu/netlink27_udp_proxy_shim.c
           mipsel-linux-gnu-readelf -d qemu-trixie/liba200g-netlink27-udp-proxy.so | grep -q '(HASH)'
@@ -48,7 +55,7 @@ jobs:
           cp tests/ap_qemu/netlink27_usersock_shim.c qemu-trixie/
           {
             cat /etc/os-release
-            dpkg-query -W qemu-user-static qemu-user gcc-mipsel-linux-gnu
+            dpkg-query -W qemu-user-static qemu-user gcc-mipsel-linux-gnu binutils-mipsel-linux-gnu
             qemu-mipsel-static --version | head -n 2
             sha256sum qemu-trixie/qemu-mipsel-static
           } > qemu-trixie/BUILD-INFO.txt
