@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - lab/a200g-ap-wtp-packet-capture
+      - lab/a200g-wtp-qemu-sysv-shm
     paths:
       - .github/workflows/a200g-qemu-24-user-tools.yml
   workflow_dispatch:
