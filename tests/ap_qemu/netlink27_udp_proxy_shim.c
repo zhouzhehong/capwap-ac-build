@@ -88,6 +88,7 @@ static long raw3(long nr, long p0, long p1, long p2)
 /* MIPS O32 __NR_socket=4183. */
 int socket(int domain, int type, int protocol)
 {
+    int original_protocol = protocol;
     int proxy = (domain == AF_NETLINK_LAB && protocol == 27);
     if (proxy) {
         domain = AF_INET_LAB;
@@ -97,7 +98,7 @@ int socket(int domain, int type, int protocol)
     long fd = raw3(4183, domain, type, protocol);
     if (fd >= 0 && fd < MAX_FD) {
         proxy_fd[fd] = (uint8)proxy;
-        socket_proto[fd] = (uint32)protocol;
+        socket_proto[fd] = (uint32)original_protocol;
         socket_call_pc[fd] = proxy ? (uint32)(unsigned long)__builtin_return_address(0) : 0;
     }
     return (int)fd;
