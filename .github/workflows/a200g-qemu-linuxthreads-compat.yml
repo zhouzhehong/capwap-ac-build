@@ -29,8 +29,8 @@ jobs:
           echo "847346c1b82c1a54b2c38f6edbd85549edeb17430b7d4d3da12620e2962bc4f3  qemu.tar.xz" | sha256sum -c -
           tar -xf qemu.tar.xz
           cd qemu-8.2.2
-          patch --batch -p1 < "$GITHUB_WORKSPACE/tools/qemu-mipsel-linuxthreads-compat.patch"
-          grep -n -A12 -B2 'A200G V100R005 WTP ships' linux-user/syscall.c
+          python3 "$GITHUB_WORKSPACE/tools/patch_qemu_mipsel_linuxthreads.py" linux-user/syscall.c
+          grep -n -A14 -B2 'A200G V100R005 WTP uses an older uClibc/LinuxThreads' linux-user/syscall.c
       - name: Configure and build MIPS little-endian user emulator
         run: |
           set -euo pipefail
