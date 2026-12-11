@@ -116,12 +116,16 @@ jobs:
         id: replay
         shell: bash
         run: |
-          set +e
           cd "$GITHUB_WORKSPACE/source"
-          python3 tests/replay_a200g_configure_retry_asan.py --ac "$GITHUB_WORKSPACE/source/AC" --workdir /tmp/a200g-host-asan/work --pcap tests/fixtures/a200g-change-state-real.pcap --retry-wait 13.5 | tee /tmp/a200g-host-asan/replay.log
-          status=${PIPESTATUS[0]}
-          echo "$status" > "$GITHUB_WORKSPACE/replay_exit_code.txt"
-          exit "$status"
+          if python3 tests/replay_a200g_configure_retry_asan.py --ac "$GITHUB_WORKSPACE/source/AC" --workdir /tmp/a200g-host-asan/work --pcap tests/fixtures/a200g-change-state-real.pcap --retry-wait 13.5 > /tmp/a200g-host-asan/replay.log 2>&1; then
+            status=0
+          else
+            status=$?
+          fi
+          cat /tmp/a200g-host-asan/replay.log
+          echo "REPLAY_EXIT_STATUS=$status"
+          printf '%s\n' "$status" > "$GITHUB_WORKSPACE/replay_exit_code.txt"
+          test "$status" -eq 0
 
       - name: upload-host-asan-evidence
         if: always()
