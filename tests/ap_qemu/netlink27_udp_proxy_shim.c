@@ -103,7 +103,7 @@ static long raw3(long nr, long p0, long p1, long p2)
 int socket(int domain, int type, int protocol)
 {
     int original_protocol = protocol;
-    int proxy = (domain == AF_NETLINK_LAB && protocol == 27);
+    int proxy = (domain == AF_NETLINK_LAB && (protocol == 27 || protocol == 26));
     if (proxy) {
         domain = AF_INET_LAB;
         type = SOCK_DGRAM_LAB;
@@ -114,12 +114,18 @@ int socket(int domain, int type, int protocol)
         proxy_fd[fd] = (uint8)proxy;
         socket_proto[fd] = (uint32)original_protocol;
         socket_call_pc[fd] = proxy ? (uint32)(unsigned long)__builtin_return_address(0) : 0;
-        if (proxy && socket_call_pc[fd] > 0x2304cU) {
+        /* Only the original protocol-27 queue socket anchors libmwopenrpc. */
+        if (proxy && original_protocol == 27 && socket_call_pc[fd] > 0x2304cU) {
             lab_mwopenrpc_base = socket_call_pc[fd] - 0x2304cU;
             lab_install_cfg_hooks();
             lab_install_mp_cfg_hooks();
             lab_install_if_getsysstate_hook();
         }
+        char line[192];
+        int n=snprintf(line,sizeof(line),
+            "A2TRACE socket domain=%d original_proto=%d proxy=%d fd=%ld caller=0x%08x\\n",
+            AF_NETLINK_LAB, original_protocol, proxy, fd, socket_call_pc[fd]);
+        if(n>0)write(2,line,(unsigned int)n);
     }
     return (int)fd;
 }
