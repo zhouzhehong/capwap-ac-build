@@ -27,8 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential python3 libnl-3-dev libnl-genl-3-dev libssl-dev
+          sudo apt-get install -y --no-install-recommends build-essential python3 libnl-3-dev libnl-genl-3-dev libssl-dev
           gcc --version | head -n 1
           pkg-config --modversion libnl-3.0
           pkg-config --modversion openssl
@@ -38,8 +37,8 @@ jobs:
         with:
           name: capwap-source-tree-for-repair-analysis
           path: source
-          github-token: \${{ github.token }}
-          repository: \${{ github.repository }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           run-id: 48515547719
 
       - name: verify-source-and-build-host-asan-ac
@@ -67,10 +66,7 @@ jobs:
           echo "CC=gcc"
           echo "CFLAGS=$CFLAGS_HOST"
           echo "CAPWAP_RFC_ENUM=0"
-          make AC -j"$(nproc)" \
-            CC=gcc CAPWAP_RFC_ENUM=0 CAPWAP_ENUM_EXPECTED=0 \
-            CFLAGS="$CFLAGS_HOST" \
-            LDFLAGS="-lssl -lcrypto -lpthread -ldl -fsanitize=address,undefined -D_REENTRANT"
+          make AC -j"$(nproc)" CC=gcc CAPWAP_RFC_ENUM=0 CAPWAP_ENUM_EXPECTED=0 CFLAGS="$CFLAGS_HOST" LDFLAGS="-lssl -lcrypto -lpthread -ldl -fsanitize=address,undefined -D_REENTRANT"
           file AC
           ldd AC
           sha256sum AC
@@ -92,16 +88,16 @@ jobs:
             for band in 2g 5g; do
               for slot in $(seq 0 7); do
                 if [ "$slot" -eq 0 ]; then
-                  echo "wlan\${band}.\${slot}.enable=1"
-                  echo "wlan\${band}.\${slot}.ssid=LAB-\${band}-ONLY"
-                  echo "wlan\${band}.\${slot}.key_type=3"
-                  echo "wlan\${band}.\${slot}.psk_format=2"
-                  echo "wlan\${band}.\${slot}.password=LabOnly-NotForDevice-2026"
-                  echo "wlan\${band}.\${slot}.isolate=0"
-                  echo "wlan\${band}.\${slot}.broadcast=1"
-                  echo "wlan\${band}.\${slot}.charset=0"
+                  echo "wlan${band}.${slot}.enable=1"
+                  echo "wlan${band}.${slot}.ssid=LAB-${band}-ONLY"
+                  echo "wlan${band}.${slot}.key_type=3"
+                  echo "wlan${band}.${slot}.psk_format=2"
+                  echo "wlan${band}.${slot}.password=LabOnly-NotForDevice-2026"
+                  echo "wlan${band}.${slot}.isolate=0"
+                  echo "wlan${band}.${slot}.broadcast=1"
+                  echo "wlan${band}.${slot}.charset=0"
                 else
-                  echo "wlan\${band}.\${slot}.enable=0"
+                  echo "wlan${band}.${slot}.enable=0"
                 fi
               done
             done
@@ -118,12 +114,8 @@ jobs:
         run: |
           set +e
           cd "$GITHUB_WORKSPACE/source"
-          python3 tests/replay_a200g_configure_retry_asan.py \
-            --ac "$GITHUB_WORKSPACE/source/AC" \
-            --workdir /tmp/a200g-host-asan/work \
-            --pcap tests/fixtures/a200g-change-state-real.pcap \
-            --retry-wait 13.5 | tee /tmp/a200g-host-asan/replay.log
-          status=\${PIPESTATUS[0]}
+          python3 tests/replay_a200g_configure_retry_asan.py --ac "$GITHUB_WORKSPACE/source/AC" --workdir /tmp/a200g-host-asan/work --pcap tests/fixtures/a200g-change-state-real.pcap --retry-wait 13.5 | tee /tmp/a200g-host-asan/replay.log
+          status=${PIPESTATUS[0]}
           echo "$status" > "$GITHUB_WORKSPACE/replay_exit_code.txt"
           exit "$status"
 
