@@ -37,9 +37,13 @@ jobs:
           install -m 0755 "$(command -v qemu-mipsel-static)" qemu-trixie/qemu-mipsel-static
           install -m 0755 "$(command -v mipsel-linux-gnu-objdump)" qemu-trixie/mipsel-linux-gnu-objdump
           mkdir -p qemu-trixie/host-libs
-          ldd "$(command -v mipsel-linux-gnu-objdump)" | awk '/=> \\// {print $3} /^\\// {print $1}' | sort -u | while read -r lib; do
-            [ -f "$lib" ] && install -m 0644 "$lib" "qemu-trixie/host-libs/$(basename "$lib")"
-          done
+          while read -r a b c rest; do
+            if [ "$b" = "=>" ] && [ -f "$c" ]; then
+              install -m 0644 "$c" "qemu-trixie/host-libs/$(basename "$c")"
+            elif [[ "$a" = /* ]] && [ -f "$a" ]; then
+              install -m 0644 "$a" "qemu-trixie/host-libs/$(basename "$a")"
+            fi
+          done < <(ldd "$(command -v mipsel-linux-gnu-objdump)")
           ldd "$(command -v mipsel-linux-gnu-objdump)" > qemu-trixie/OBJDUMP-LDD.txt
           mipsel-linux-gnu-objdump --version > qemu-trixie/OBJDUMP-VERSION.txt
           mipsel-linux-gnu-gcc -mabi=32 -march=mips32r2 -O2 -fPIC -fno-stack-protector -shared -nostdlib -Wl,-soname,liba200g-netlink27-shim.so -Wl,--hash-style=sysv -o qemu-trixie/liba200g-netlink27-shim.so tests/ap_qemu/netlink27_usersock_shim.c
