@@ -95,6 +95,17 @@ edit("ACRtkVendor.c", [
         rtk_store_u32be(payload, slotBase + RTK_SLOT_PSK_AUX, 0U);
 """)
 ])
+edit("ACRtkVendor.c", [
+("""#define RTK_SLOT_ENABLE       0x004U
+#define RTK_SLOT_SSID         0x029U
+""",
+"""#define RTK_SLOT_ENABLE       0x004U
+#define RTK_SLOT_IFNAME       0x008U
+#define RTK_SLOT_IFNAME_LEN   33U
+#define RTK_SLOT_SSID         0x029U
+""")
+])
+
 edit("ACRtkVendor.h", [
 ("int key_type;       /* AP runtime enum: 0=open, 2=WPA, 3=WPA2, 4=mixed */",
  "int key_type;       /* config: 0=open, 3=legacy WPA2-PSK alias, 4=AP PSK wire enum */")
