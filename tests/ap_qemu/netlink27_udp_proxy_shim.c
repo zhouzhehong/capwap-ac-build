@@ -338,6 +338,9 @@ char *strstr(const char *haystack, const char *needle)
 #define LAB_NR_IOCTL 4054
 #define LAB_NR_MOUNT 4021
 #define LAB_MEMGETINFO 0x40204d01UL
+#define LAB_MEMERASE 0x80084d02UL
+#define LAB_VIRTUAL_MTD_SIZE 0x00100000U
+#define LAB_VIRTUAL_MTD_ERASESIZE 0x00010000U
 #define LAB_MTD_FD_MAX 1024
 static uint8 lab_mtd_fd[LAB_MTD_FD_MAX];
 
@@ -404,7 +407,27 @@ int ioctl(int fd, unsigned long request, ...)
         p[12] = 0x00; p[13] = 0x00; p[14] = 0x01; p[15] = 0x00; /* 64 KiB */
         p[16] = 0x00; p[17] = 0x08; /* 2048-byte page */
         p[20] = 0x40; /* 64-byte OOB */
-        write(2, "A2TRACE synthetic MEMGETINFO for lab MTD fd\\n", 47);
+        { const char msg[] = "A2TRACE synthetic MEMGETINFO for lab MTD fd\\n"; write(2, msg, sizeof(msg) - 1); }
+        return 0;
+    }
+    if (fd >= 0 && fd < LAB_MTD_FD_MAX && lab_mtd_fd[fd] &&
+        request == LAB_MEMERASE && arg != 0) {
+        /* Synthetic no-op erase. Validate geometry, never touch host storage. */
+        const uint32 *erase = (const uint32 *)arg;
+        uint32 start = erase[0];
+        uint32 length = erase[1];
+        if (length == 0 || start > LAB_VIRTUAL_MTD_SIZE ||
+            length > LAB_VIRTUAL_MTD_SIZE - start ||
+            (start % LAB_VIRTUAL_MTD_ERASESIZE) != 0 ||
+            (length % LAB_VIRTUAL_MTD_ERASESIZE) != 0) {
+            *__errno_location() = 22; /* EINVAL */
+            return -1;
+        }
+        char line[192];
+        int n = snprintf(line, sizeof(line),
+            "A2TRACE synthetic MEMERASE no-op start=0x%08x length=0x%08x (1MiB lab only)\\n",
+            start, length);
+        if (n > 0) write(2, line, (unsigned int)n);
         return 0;
     }
     return (int)raw3(LAB_NR_IOCTL, fd, (slong)request, (slong)arg);
@@ -413,6 +436,12 @@ int ioctl(int fd, unsigned long request, ...)
 int mount(const char *source, const char *target, const char *filesystem,
           unsigned long flags, const void *data)
 {
+    char line[384];
+    int n = snprintf(line, sizeof(line),
+        "A2TRACE mount source=[%s] target=[%s] type=[%s] flags=0x%lx\\n",
+        source ? source : "(null)", target ? target : "(null)",
+        filesystem ? filesystem : "(null)", flags);
+    if (n > 0) write(2, line, (unsigned int)n);
     if (source && target && filesystem &&
         source[0]=='/' && source[1]=='d' && source[2]=='e' && source[3]=='v' &&
         source[4]=='/' && source[5]=='m' && source[6]=='t' && source[7]=='d' &&
@@ -422,9 +451,22 @@ int mount(const char *source, const char *target, const char *filesystem,
         target[4]==0 && filesystem[0]=='j' && filesystem[1]=='f' &&
         filesystem[2]=='f' && filesystem[3]=='s' && filesystem[4]=='2' &&
         filesystem[5]==0) {
-        write(2, "A2TRACE virtualized JFFS2 mount at /mnt (empty lab directory)\\n", 64);
+        const char msg[] = "A2TRACE virtualized JFFS2 mount at /mnt (empty lab directory)\\n";
+        write(2, msg, sizeof(msg) - 1);
         return 0;
     }
     return (int)raw5(LAB_NR_MOUNT, (slong)source, (slong)target,
                      (slong)filesystem, flags, (slong)data);
+}
+
+/* QEMU-only: treat unmount of the empty virtual /mnt as a no-op. */
+int umount(const char *target)
+{
+    if (target && target[0]=='/' && target[1]=='m' && target[2]=='n' &&
+        target[3]=='t' && target[4]==0) {
+        const char msg[] = "A2TRACE virtualized umount /mnt\\n";
+        write(2, msg, sizeof(msg) - 1);
+        return 0;
+    }
+    return (int)raw3(4022, (slong)target, 0, 0);
 }
