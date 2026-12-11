@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
+import ipaddress
 import pathlib
 import socket
 import struct
@@ -14,6 +16,56 @@ import signal
 import sys
 
 EXPECTED = {1: 2, 3: 4, 5: 6, 11: 12}
+
+
+def _checksum(data: bytes) -> int:
+    if len(data) & 1:
+        data += b"\\x00"
+    total = sum(struct.unpack("!%dH" % (len(data) // 2), data))
+    while total >> 16:
+        total = (total & 0xffff) + (total >> 16)
+    return (~total) & 0xffff
+
+
+def write_type7_capture(outdir: pathlib.Path, initial: list[bytes], retry: list[bytes], ap_port: int):
+    """Save exact AC UDP payload bytes plus a synthetic Ethernet/IP/UDP PCAP envelope."""
+    outdir.mkdir(parents=True, exist_ok=True)
+    pcap = bytearray(struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+    manifest = {
+        "description": "Exact UDP payload bytes emitted by the AC; Ethernet/IP/UDP headers in PCAP are synthetic lab wrappers.",
+        "direction": "AC-to-synthetic-AP",
+        "source_ipv4": "192.0.2.1",
+        "destination_ipv4": "192.0.2.2",
+        "source_udp_port": 5246,
+        "destination_udp_port": ap_port,
+        "pcap_linktype": "Ethernet",
+        "groups": [],
+    }
+    ordinal = 0
+    for group_name, packets in (("initial", initial), ("retransmission", retry)):
+        group = {"name": group_name, "datagrams": []}
+        for packet in packets:
+            ordinal += 1
+            name = f"type65009_{group_name}_{len(group['datagrams']) + 1:02d}.bin"
+            (outdir / name).write_bytes(packet)
+            src = ipaddress.IPv4Address("192.0.2.1").packed
+            dst = ipaddress.IPv4Address("192.0.2.2").packed
+            udp = struct.pack("!HHHH", 5246, ap_port, 8 + len(packet), 0) + packet
+            ip0 = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), ordinal, 0x4000, 64, 17, 0, src, dst)
+            iphdr = ip0[:10] + struct.pack("!H", _checksum(ip0)) + ip0[12:]
+            eth = bytes.fromhex("0200000000020200000000010800")
+            frame = eth + iphdr + udp
+            now = time.time()
+            sec = int(now)
+            usec = int((now - sec) * 1_000_000)
+            pcap.extend(struct.pack("<IIII", sec, usec, len(frame), len(frame)))
+            pcap.extend(frame)
+            group["datagrams"].append({"file": name, "length": len(packet), "sha256": hashlib.sha256(packet).hexdigest(), "pcap_record": ordinal})
+        manifest["groups"].append(group)
+    (outdir / "type65009_ac_to_ap.pcap").write_bytes(pcap)
+    manifest["pcap_sha256"] = hashlib.sha256(pcap).hexdigest()
+    (outdir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\\n")
+    print(f"CAPTURE_SAVED: {outdir} datagrams={ordinal} pcap_bytes={len(pcap)} sha256={manifest['pcap_sha256']}", flush=True)
 
 
 def read_requests(path: pathlib.Path):
@@ -131,6 +183,7 @@ def main():
     ap.add_argument("--workdir", required=True, type=pathlib.Path)
     ap.add_argument("--pcap", required=True, type=pathlib.Path)
     ap.add_argument("--retry-wait", type=float, default=13.5)
+    ap.add_argument("--capture-dir", type=pathlib.Path)
     args = ap.parse_args()
 
     requests = read_requests(args.pcap)
@@ -174,6 +227,9 @@ def main():
         print(f"RETRANSMISSION Type7 fragment datagrams={len(retry_packets)} total_udp_bytes={retry_total}", flush=True)
         if len(retry_packets) < 4 or retry_total != 5303:
             raise RuntimeError("Did not observe a complete Type 7 fragment retransmission within the test window")
+
+        capture_dir = args.capture_dir or (args.workdir.parent / "type65009_capture")
+        write_type7_capture(capture_dir, list(unique_initial.values()), retry_packets, first.getsockname()[1])
 
         # A second socket creates the same AP IPv4 with a different UDP port.
         second = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
