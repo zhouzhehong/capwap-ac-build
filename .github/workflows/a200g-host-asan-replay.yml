@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - lab/a200g-firmware-qemu
+      - lab/a200g-ap-wtp-packet-capture
     paths:
       - .github/workflows/a200g-host-asan-replay.yml
       - tests/replay_a200g_configure_retry_asan.py
