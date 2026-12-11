@@ -1,0 +1,21 @@
+# Firmware and extracted ELF checksum manifest
+
+All hashes below are SHA-256.
+
+## Original firmware archives
+
+| Artifact | Size (bytes) | SHA-256 | Verification |
+|---|---:|---|---|
+| H100 V100R016 ZIP | 6,792,125 | `9fbfb00bd5997de7c1d095da51cf7516c83c5c224c98301c66df7559f89cbdae` | Recomputed after re-materialization; matches prior audit |
+| H200 V100R006 ZIP | 6,963,364 | `9d46b3fc384506d2aac8c742c8cf061c377556151ada33e75cb8512dcc388afe` | Recomputed after re-materialization; matches prior audit |
+| A200G V100R005 ZIP | 3,061,152 | `29271064dcaaefea8856efe114b4497e8978a133de24779500b861a57cf839ae` | Matches prior audit record; current-session file hash should be recomputed when extraction tools are restored |
+
+## Extracted primary ELF files — reference values from the existing static audit
+
+| Artifact | Size (bytes) | SHA-256 | Architecture |
+|---|---:|---|---|
+| H100 `/bin/AC` | 464,613 | `ff302b6fb9b321db1d4038f50f355be39793aed540d870c0880334fe3c010d65` | ELF32 MIPS big-endian, MIPS32r2, O32 |
+| H200 `/bin/AC` | 468,709 | `dcbbb58f68761dd9659301bdfbbe8d0c2879894cb560cdebfb69741c8384a6ca` | ELF32 MIPS big-endian, MIPS32r2, O32 |
+| A200G `/bin/WTP` | 329,527 | `8a436e760d4e58f75ded310bb9470ee6d1e4c72e14f96563203edc045adbc58b` | ELF32 MIPS little-endian, MIPS32r2, O32 |
+
+**Provenance distinction:** the firmware archive hashes were rechecked in the 2026-12-11 session. The extracted ELF size/hash values above are inherited from prior static-audit records and must be rechecked against freshly extracted files before being treated as newly reproduced in a later session. This manifest is an index, not a copy of the binaries.
