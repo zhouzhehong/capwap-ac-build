@@ -191,7 +191,7 @@ def main():
         # The first session must close in its own worker after the new Join.
         # Log writes are asynchronous with respect to the UDP response, so wait
         # briefly for the owner-worker teardown markers before evaluating.
-        log_path = args.workdir / "ac.log"
+        log_path = args.workdir.parent / "ac.log"
         required_markers = (
             "closing superseded WTP",
             "Remove WTP on Interface",
@@ -251,7 +251,7 @@ def main():
             except Exception:
                 pass
         if failure is not None:
-            log_path = args.workdir / "ac.log"
+            log_path = args.workdir.parent / "ac.log"
             if log_path.exists():
                 print("--- AC application log tail ---", flush=True)
                 print(log_path.read_text(errors="replace")[-20000:], flush=True)
