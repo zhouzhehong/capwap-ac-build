@@ -81,6 +81,27 @@ static int is_proxy(int fd)
     return fd >= 0 && fd < MAX_FD && proxy_fd[fd] != 0;
 }
 
+
+/* Trace the exact caller that emits the firmware's generic fatal message. */
+long write(int fd, const void *buffer, unsigned int count)
+{
+    uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
+    static const char target[] = "Someone meets error.";
+    if (fd == 1 && buffer && count >= sizeof(target)-1) {
+        const uint8 *p = (const uint8 *)buffer;
+        uint32 i = 0;
+        for (; i < sizeof(target)-1 && p[i] == (uint8)target[i]; ++i) {}
+        if (i == sizeof(target)-1) {
+            char line[160];
+            int n = snprintf(line, sizeof(line),
+                "A2TRACE fatal_text caller=0x%08x tid=%u count=%u\n",
+                caller, lab_gettid(), count);
+            if (n > 0) raw3(4004, 2, (slong)line, (slong)n);
+        }
+    }
+    return raw3(4004, fd, (slong)buffer, count);
+}
+
 static long raw3(long nr, long p0, long p1, long p2)
 {
     register slong v0 __asm__("$2") = nr;
