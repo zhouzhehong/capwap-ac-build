@@ -1,0 +1,42 @@
+name: Build A200G SquashFS Extraction Tool
+on:
+  push:
+    branches:
+      - lab/a200g-ap-wtp-packet-capture
+    paths:
+      - .github/workflows/a200g-squashfs-tools.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-tools:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install SquashFS tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends squashfs-tools file
+          unsquashfs -version | head -n 2
+          file "$(command -v unsquashfs)"
+      - name: Package extraction tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p squashfs-tools
+          install -m 0755 "$(command -v unsquashfs)" squashfs-tools/unsquashfs
+          {
+            lsb_release -a 2>&1 || true
+            dpkg-query -W squashfs-tools
+            unsquashfs -version | head -n 2
+            sha256sum squashfs-tools/unsquashfs
+          } > squashfs-tools/BUILD-INFO.txt
+          tar -czf a200g-squashfs-tools.tar.gz squashfs-tools
+      - name: Upload extraction tool
+        uses: actions/upload-artifact@v4
+        with:
+          name: a200g-squashfs-tools
+          path: a200g-squashfs-tools.tar.gz
+          if-no-files-found: error
+          retention-days: 14
