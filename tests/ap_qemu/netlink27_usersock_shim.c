@@ -2,7 +2,8 @@
  * QEMU-only compatibility interposer for the vendor-specific Netlink
  * protocol 27 used by the archived A200G firmware.
  *
- * It remaps AF_NETLINK/SOCK_RAW protocol 27 to NETLINK_USERSOCK (2).
+ * It remaps AF_NETLINK/SOCK_RAW protocol 27 to NETLINK_ROUTE (0) as a
+ * QEMU transport capability probe; this is NOT a semantic substitute.
  * The shim is intended for isolated, host-only firmware emulation.
  * This does NOT emulate the vendor kernel service: a separate userspace
  * responder is still required. Never install this on a physical AP.
@@ -20,7 +21,7 @@ int socket(int domain, int type, int protocol)
     register slong a3 __asm__("$7");
 
     if (domain == 16 /* AF_NETLINK */ && protocol == 27)
-        a2 = 2; /* NETLINK_USERSOCK */
+        a2 = 0; /* NETLINK_ROUTE: probe only, not vendor protocol emulation */
 
     __asm__ volatile(
         "syscall"
