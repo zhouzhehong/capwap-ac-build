@@ -1,0 +1,69 @@
+diff --git a/ACRtkVendor.c b/ACRtkVendor.c
+index 3072381..c1ae210 100644
+--- a/ACRtkVendor.c
++++ b/ACRtkVendor.c
+@@ -44,6 +44,8 @@ static CWThreadOnce g_rtkOnce = CW_THREAD_ONCE_INIT;
+ 
+ /* WLAN-slot offsets inside each 0x144-byte slot. */
+ #define RTK_SLOT_ENABLE       0x004U
++#define RTK_SLOT_IFNAME       0x008U
++#define RTK_SLOT_IFNAME_LEN   33U
+ #define RTK_SLOT_SSID         0x029U
+ #define RTK_SLOT_ISOLATE      0x04CU
+ #define RTK_SLOT_BROADCAST    0x050U
+@@ -473,6 +475,19 @@ static void rtk_fill_radio(unsigned char *payload, size_t radioBase,
+                         entry->enable ? 1U : 0U);
+         if(!entry->enable) continue;
+ 
++        /* H100's original AC writes the per-slot driver interface name at
++         * slot+0x08 before the SSID field at slot+0x29. The A200G WTP's
++         * Type-65009 apply path consumes this same fixed slot layout. */
++        {
++            char ifname[RTK_SLOT_IFNAME_LEN];
++            if(is5g)
++                (void)snprintf(ifname, sizeof(ifname), "5G-SSID-%u", slot + 1U);
++            else
++                (void)snprintf(ifname, sizeof(ifname), "SSID-%u", slot + 1U);
++            rtk_store_string(payload, slotBase + RTK_SLOT_IFNAME,
++                             RTK_SLOT_IFNAME_LEN, ifname);
++        }
++
+         rtk_store_string(payload, slotBase + RTK_SLOT_SSID, 33U, entry->ssid);
+         rtk_store_u32be(payload, slotBase + RTK_SLOT_ISOLATE,
+                         (unsigned int)entry->isolate);
+diff --git a/tools/check_a200g_rtk_batch_layout.py b/tools/check_a200g_rtk_batch_layout.py
+index 7a63493..95902ff 100644
+--- a/tools/check_a200g_rtk_batch_layout.py
++++ b/tools/check_a200g_rtk_batch_layout.py
+@@ -30,6 +30,7 @@ assert radio_stride == 0x20 + slot_count * slot_stride + 4
+ 
+ expected_offsets = {
+     "RTK_SLOT_ENABLE": 0x004,
++    "RTK_SLOT_IFNAME": 0x008,
+     "RTK_SLOT_SSID": 0x029,
+     "RTK_SLOT_ISOLATE": 0x04C,
+     "RTK_SLOT_BROADCAST": 0x050,
+@@ -43,8 +44,13 @@ for name, expected in expected_offsets.items():
+     actual = define(source, name)
+     assert actual == expected, f"{name}: got {actual:#x}, expected {expected:#x}"
+ 
++assert 0x008 + 33 == 0x029, "driver interface-name field must end immediately before SSID"
+ assert 0x29 + 33 <= slot_stride
+ assert 0xB8 + 65 <= slot_stride
++assert "snprintf(ifname, sizeof(ifname), \"5G-SSID-%u\", slot + 1U)" in source
++assert "snprintf(ifname, sizeof(ifname), \"SSID-%u\", slot + 1U)" in source
++assert "slotBase + RTK_SLOT_IFNAME" in source
++assert "RTK_SLOT_IFNAME_LEN, ifname" in source
+ assert "rtk_store_u32be" in source
+ assert 'strcmp(key, "channel2g") == 0 || strcmp(key, "ch2g") == 0' in source
+ assert 'strcmp(key, "channel5g") == 0 || strcmp(key, "ch5g") == 0' in source
+@@ -79,7 +85,7 @@ assert re.search(r"(?m)^ch5g=36$", config)
+ assert not re.search(r"(?m)^ch5g=149$", config)
+ print("PASS: Type 65009 layout is 2 radios x 8 slots, exact payload 0x1488")
+ print("PASS: CAPWAP assembler fragments the 5,260-byte RTK TLV at the session PMTU")
+-print("PASS: SSID/security/password offsets match the A200G WTP apply path")
++print("PASS: H100-compatible per-slot driver interface names and A200G SSID/security/password offsets match the WTP apply layout")
+ print("PASS: all 16 WLAN slots require explicit state; incomplete snapshots fail closed")
+ print("PASS: observed stable RF tuple is restricted to 2.4G ch1/bw3 + 5G ch36/bw2")
+ print("PASS: Configure Update Result Code 0 arms a per-AP no-repeat gate")
+ print("PASS: sample runtime config is disabled and defaults to observed RF channels")
