@@ -686,9 +686,31 @@ int MW_MsgSendWait(int queue, void *message)
     return rc;
 }
 
+static void lab_log_vlan_got(void)
+{
+    if (!lab_mwopenrpc_base) return;
+    uint32 gp = lab_mwopenrpc_base + 0x0bca10U;
+    volatile uint32 *slot_flag = (volatile uint32 *)(unsigned long)(gp - 32676U);
+    volatile uint32 *slot_get = (volatile uint32 *)(unsigned long)(gp - 32264U);
+    volatile uint32 *slot_set = (volatile uint32 *)(unsigned long)(gp - 30080U);
+    volatile uint32 *slot_query = (volatile uint32 *)(unsigned long)(gp - 29472U);
+    volatile uint32 *slot_init = (volatile uint32 *)(unsigned long)(gp - 32648U);
+    uint32 global_ptr = *slot_flag;
+    uint32 flag_value = 0xffffffffU;
+    if (global_ptr >= lab_mwopenrpc_base && global_ptr < lab_mwopenrpc_base + 0x0c0000U)
+        flag_value = *(volatile uint32 *)(unsigned long)global_ptr;
+    char line[320];
+    int n = snprintf(line, sizeof(line),
+        "A2TRACE vlan_got gp=0x%08x flag_slot=0x%08x flag_ptr=0x%08x flag_val=0x%08x CFG_Get=0x%08x CFG_Set=0x%08x query=0x%08x init=0x%08x\n",
+        gp, (uint32)(unsigned long)slot_flag, global_ptr, flag_value,
+        *slot_get, *slot_set, *slot_query, *slot_init);
+    if (n > 0) write(2, line, (unsigned int)n);
+}
+
 int IF_VlanInit(unsigned int handle)
 {
     uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
+    lab_log_vlan_got();
     char line[192];
     int n=snprintf(line,sizeof(line),"A2TRACE IF_VlanInit enter handle=0x%08x caller=0x%08x\n",handle,caller);
     if(n>0)write(2,line,(unsigned int)n);
