@@ -658,3 +658,67 @@ int MW_MsgRcv(int queue, void *buffer, unsigned int capacity, int timeout)
     return rc;
 }
 
+
+
+/* High-level result tracing for interface creation/init and synchronous RPC. */
+typedef int (*lab_twoarg_fn)(int, void *);
+typedef int (*lab_onearg_fn)(unsigned int);
+
+int MW_MsgSendWait(int queue, void *message)
+{
+    uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
+    char line[256];
+    int n=snprintf(line,sizeof(line),
+        "A2TRACE MW_MsgSendWait enter tid=%u queue=%d msg=%p caller=0x%08x base=0x%08x\n",
+        lab_gettid(),queue,message,caller,lab_mwopenrpc_base);
+    if(n>0)write(2,line,(unsigned int)n);
+    if(!lab_mwopenrpc_base){*__errno_location()=38;return -1;}
+    lab_twoarg_fn real=(lab_twoarg_fn)(unsigned long)(lab_mwopenrpc_base+0x235acU);
+    int rc=real(queue,message);
+    n=snprintf(line,sizeof(line),"A2TRACE MW_MsgSendWait exit tid=%u rc=%d\n",lab_gettid(),rc);
+    if(n>0)write(2,line,(unsigned int)n);
+    return rc;
+}
+
+int IF_VlanInit(unsigned int handle)
+{
+    uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
+    char line[192];
+    int n=snprintf(line,sizeof(line),"A2TRACE IF_VlanInit enter handle=0x%08x caller=0x%08x\n",handle,caller);
+    if(n>0)write(2,line,(unsigned int)n);
+    if(!lab_mwopenrpc_base){*__errno_location()=38;return -1;}
+    lab_onearg_fn real=(lab_onearg_fn)(unsigned long)(lab_mwopenrpc_base+0x62170U);
+    int rc=real(handle);
+    n=snprintf(line,sizeof(line),"A2TRACE IF_VlanInit exit handle=0x%08x rc=%d\n",handle,rc);
+    if(n>0)write(2,line,(unsigned int)n);
+    return rc;
+}
+
+int IF_InitInterface(unsigned int handle)
+{
+    uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
+    char line[192];
+    int n=snprintf(line,sizeof(line),"A2TRACE IF_InitInterface enter handle=0x%08x caller=0x%08x\n",handle,caller);
+    if(n>0)write(2,line,(unsigned int)n);
+    if(!lab_mwopenrpc_base){*__errno_location()=38;return -1;}
+    lab_onearg_fn real=(lab_onearg_fn)(unsigned long)(lab_mwopenrpc_base+0x5a7c0U);
+    int rc=real(handle);
+    n=snprintf(line,sizeof(line),"A2TRACE IF_InitInterface exit handle=0x%08x rc=%d\n",handle,rc);
+    if(n>0)write(2,line,(unsigned int)n);
+    return rc;
+}
+
+int IF_DeleteInterface(unsigned int handle)
+{
+    uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
+    char line[192];
+    int n=snprintf(line,sizeof(line),"A2TRACE IF_DeleteInterface enter handle=0x%08x caller=0x%08x\n",handle,caller);
+    if(n>0)write(2,line,(unsigned int)n);
+    if(!lab_mwopenrpc_base){*__errno_location()=38;return -1;}
+    lab_onearg_fn real=(lab_onearg_fn)(unsigned long)(lab_mwopenrpc_base+0x5ff70U);
+    int rc=real(handle);
+    n=snprintf(line,sizeof(line),"A2TRACE IF_DeleteInterface exit handle=0x%08x rc=%d\n",handle,rc);
+    if(n>0)write(2,line,(unsigned int)n);
+    return rc;
+}
+
