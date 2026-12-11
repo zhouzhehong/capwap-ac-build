@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Checkout QEMU compatibility patch
+        uses: actions/checkout@v4
       - name: Install QEMU build dependencies
         run: |
           set -euo pipefail
@@ -24,7 +26,7 @@ jobs:
           set -euo pipefail
           curl -fsSL https://download.qemu.org/qemu-8.2.2.tar.xz -o qemu.tar.xz
           echo "QEMU source archive:"
-          sha256sum qemu.tar.xz
+          echo "847346c1b82c1a54b2c38f6edbd85549edeb17430b7d4d3da12620e2962bc4f3  qemu.tar.xz" | sha256sum -c -
           tar -xf qemu.tar.xz
           cd qemu-8.2.2
           patch --batch -p1 < "$GITHUB_WORKSPACE/tools/qemu-mipsel-linuxthreads-compat.patch"
