@@ -18,7 +18,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends squashfs-tools file
-          unsquashfs -version
+          unsquashfs -version || true
           file "$(command -v unsquashfs)"
       - name: Package extraction tool
         shell: bash
