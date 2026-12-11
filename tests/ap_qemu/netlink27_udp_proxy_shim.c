@@ -58,9 +58,12 @@ static uint8 proxy_fd[MAX_FD];
 static uint32 lab_mwopenrpc_base;
 static uint32 lab_cfg_got_hooked;
 static uint32 lab_mp_cfg_got_hooked;
+static uint32 lab_if_getsysstate_hooked;
+int IF_GetSysState(unsigned int *);
 int MP_CFG_Get(unsigned int, unsigned int, void *, unsigned int);
 int MP_CFG_Set(unsigned int, unsigned int, const void *);
 static void lab_install_mp_cfg_hooks(void);
+static void lab_install_if_getsysstate_hook(void);
 int CFG_Get(unsigned int, unsigned int, void *, unsigned int);
 int CFG_Set_Commit(unsigned int, unsigned int, const void *);
 static void lab_install_cfg_hooks(void);
@@ -115,6 +118,7 @@ int socket(int domain, int type, int protocol)
             lab_mwopenrpc_base = socket_call_pc[fd] - 0x2304cU;
             lab_install_cfg_hooks();
             lab_install_mp_cfg_hooks();
+            lab_install_if_getsysstate_hook();
         }
     }
     return (int)fd;
@@ -688,6 +692,48 @@ int MW_MsgSendWait(int queue, void *message)
     int rc=real(queue,message);
     n=snprintf(line,sizeof(line),"A2TRACE MW_MsgSendWait exit tid=%u rc=%d\n",lab_gettid(),rc);
     if(n>0)write(2,line,(unsigned int)n);
+    return rc;
+}
+
+static void lab_install_if_getsysstate_hook(void)
+{
+    if (!lab_mwopenrpc_base || lab_if_getsysstate_hooked) return;
+    volatile uint32 *got = (volatile uint32 *)(unsigned long)(lab_mwopenrpc_base + 0x0b4f48U);
+    uint32 old = *got;
+    uint32 real = lab_mwopenrpc_base + 0x61340U;
+    char line[224];
+    int n = snprintf(line, sizeof(line),
+        "A2TRACE getsysstate_got slot=0x%08x old=0x%08x expected=0x%08x\n",
+        (uint32)(unsigned long)got, old, real);
+    if (n > 0) write(2, line, (unsigned int)n);
+    if (old == real || old == (uint32)(unsigned long)&IF_GetSysState) {
+        *got = (uint32)(unsigned long)&IF_GetSysState;
+        lab_if_getsysstate_hooked = 1;
+        n = snprintf(line, sizeof(line), "A2TRACE getsysstate_got_patched target=0x%08x\n", *got);
+        if (n > 0) write(2, line, (unsigned int)n);
+    } else {
+        write(2, "A2TRACE getsysstate_got_not_patched unexpected_original\n", 55);
+    }
+}
+
+int IF_GetSysState(unsigned int *out_state)
+{
+    uint32 caller; __asm__ volatile("move %0,$31" : "=r"(caller));
+    char line[256];
+    uint32 before = out_state ? *out_state : 0xffffffffU;
+    int n = snprintf(line, sizeof(line),
+        "A2TRACE IF_GetSysState enter tid=%u out=%p before=0x%08x caller=0x%08x\n",
+        lab_gettid(), out_state, before, caller);
+    if (n > 0) write(2, line, (unsigned int)n);
+    if (!lab_mwopenrpc_base) { *__errno_location() = 38; return -1; }
+    typedef int (*fn_t)(unsigned int *);
+    fn_t real = (fn_t)(unsigned long)(lab_mwopenrpc_base + 0x61340U);
+    int rc = real(out_state);
+    uint32 after = out_state ? *out_state : 0xffffffffU;
+    n = snprintf(line, sizeof(line),
+        "A2TRACE IF_GetSysState exit tid=%u rc=%d out=0x%08x\n",
+        lab_gettid(), rc, after);
+    if (n > 0) write(2, line, (unsigned int)n);
     return rc;
 }
 
