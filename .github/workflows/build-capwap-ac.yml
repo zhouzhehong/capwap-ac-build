@@ -561,32 +561,17 @@ jobs:
           python3 "$SRC/tests/check_a200g_peer_session_supersede.py"
           echo "PASS: Run58 same-AP session handoff checks"
 
-      - name: apply-h100-type65009-slot-interface-names
+      - name: apply-h100-type65009-full-wire-layout-correction
         shell: bash
         run: |
           set -euo pipefail
           SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          PATCH="$GITHUB_WORKSPACE/tools/run58-h100-type65009-ifname.patch"
-          test -s "$PATCH"
-          echo "H100 Type 65009 slot-interface patch SHA-256:"
-          sha256sum "$PATCH"
-          echo "488297f3a9c2cff9593adcc69cb3b435e9b9f6d5b7dc059106e72e2ff410dc58  $PATCH" | sha256sum -c -
-
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
-            patch -s -p1 -d "$SRC" < "$PATCH"
-            echo "PATCHED: H100 per-slot 2.4G/5G driver interface names"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
-            echo "PASS: H100 Type 65009 slot-interface patch already present"
-          else
-            echo "FAIL: H100 interface-name patch does not match exact Run58 source"
-            exit 1
-          fi
-
-          grep -Fq '#define RTK_SLOT_IFNAME       0x008U' "$SRC/ACRtkVendor.c"
-          grep -Fq '5G-SSID-%u' "$SRC/ACRtkVendor.c"
-          grep -Fq '"SSID-%u"' "$SRC/ACRtkVendor.c"
+          python3 "$GITHUB_WORKSPACE/tools/apply_run58_h100_type65009_full_layout.py" "$SRC"
           python3 "$SRC/tools/check_a200g_rtk_batch_layout.py"
-          echo "PASS: H100 interface-name field and Type 65009 geometry"
+          grep -Fq 'RTK_SLOT_IFNAME_LEN, ifname' "$SRC/ACRtkVendor.c"
+          grep -Fq 'entry->key_type == 3 ? 4U' "$SRC/ACRtkVendor.c"
+          grep -Fq 'radioParam = is5g ? 0x28U : 0x0BU' "$SRC/ACRtkVendor.c"
+          echo "PASS: H100 Type 65009 interface names, PSK wire enum, radio mode and fixed-rate mapping"
 
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
