@@ -1,0 +1,5 @@
+reverse-lab/output/
+reverse-lab/input/*.bin
+reverse-lab/input/*.zip
+*.gpr
+*.rep/
