@@ -1,0 +1,37 @@
+name: H3C AC Phase 03 reverse analysis
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  extract-and-analyze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout isolated lab branch
+        uses: actions/checkout@v4
+        with:
+          ref: h3c-ac-reverse-lab
+      - name: Install firmware utilities
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools xz-utils file binutils python3 unzip wget
+      - name: Install Ghidra Headless
+        run: |
+          GHIDRA_VERSION=11.4.2
+          wget -q "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_${GHIDRA_VERSION}_build/ghidra_${GHIDRA_VERSION}_PUBLIC_20251118.zip" -O /tmp/ghidra.zip
+          sudo mkdir -p /opt/ghidra
+          sudo unzip -q /tmp/ghidra.zip -d /opt/ghidra
+          echo "GHIDRA_HOME=$(find /opt/ghidra -maxdepth 1 -type d -name 'ghidra_*' | head -n1)" >> "$GITHUB_ENV"
+      - name: Extract firmware and AC ELF
+        env:
+          H100_FIRMWARE_B64: ${{ secrets.H100_FIRMWARE_B64 }}
+          H200_FIRMWARE_B64: ${{ secrets.H200_FIRMWARE_B64 }}
+        run: bash reverse-lab/scripts/prepare_firmware.sh
+      - name: Upload extracted ELF and metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: h3c-phase03-extracted-elf
+          path: reverse-lab/output/
+          if-no-files-found: error
+          retention-days: 30
