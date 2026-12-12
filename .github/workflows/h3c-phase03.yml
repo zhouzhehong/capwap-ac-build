@@ -23,7 +23,7 @@ jobs:
       - name: Install firmware utilities
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools xz-utils file binutils unzip curl zip
+          sudo apt-get install -y squashfs-tools xz-utils file binutils unzip curl
 
       - name: Install Java runtime for Ghidra
         uses: actions/setup-java@v4
@@ -96,6 +96,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: H3C-Phase03-Evidence-${{ github.run_number }}
-          path: reverse-lab/output/H3C_Phase03_Evidence.zip
+          path: reverse-lab/output/artifact/
           if-no-files-found: error
           retention-days: 30
