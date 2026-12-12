@@ -1,5 +1,5 @@
 name: capwap-build
-run-name: A200G Run 53 foreground procd single-instance startup repair on Run 52
+run-name: A200G restore standard Configure Response and H3C FDF7 sender
 
 permissions:
   actions: read
@@ -364,6 +364,32 @@ jobs:
           grep -Fq 'rtk_enable=0' "$SRC/rtk.conf"
           grep -Fq 'rtk_slot_layout_complete=0' "$SRC/rtk.conf"
           echo "PASS: WLAN auto-push remains explicitly disabled by default"
+
+      - name: restore-standard-configure-response-and-h3c-fdf7
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          PATCH_B64="tools/a200g-configure-response-restore.patch.gz.b64"
+          PATCH_FILE="$RUNNER_TEMP/a200g-configure-response-restore.patch"
+          test "$(wc -c < "$PATCH_B64")" -eq 5904
+          echo "0cb5c699429b96a654d7e712ae2f9272eab585d6992d89064fb94dfaf313bb18  $PATCH_B64" | sha256sum -c -
+          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
+          test -s "$PATCH_FILE"
+          echo "986f32da6fb52252d99886d6a7d64fa0dd08ee6b37629758668fb0edf11993dd  $PATCH_FILE" | sha256sum -c -
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
+            echo "PATCHED: restored six standard Configure elements, IEEE Binding, and H3C FDF7"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            echo "PASS: corrected Configure Response path already applied"
+          else
+            echo "FAIL: correction patch does not match the post-Phase06 source tree"
+            exit 1
+          fi
+          python3 "$SRC/tests/check_a200g_minimal_configure_response.py"
+          grep -Fq 'rtk_enable=0' "$SRC/rtk.conf"
+          grep -Fq 'rtk_slot_layout_complete=0' "$SRC/rtk.conf"
+          echo "PASS: separate Type 65009 WLAN auto-push remains disabled"
 
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
@@ -741,7 +767,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "Source archive already matches the audited package; no replacement commit needed."
           else
-            git commit -m "Replace source archive with audited A200G heap-fix bundle [skip ci]"
+            git commit -m "Replace source archive with corrected A200G Configure Response [skip ci]"
             git push origin HEAD:main
             echo "Committed audited replacement archive."
           fi
