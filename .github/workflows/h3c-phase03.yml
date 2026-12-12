@@ -89,8 +89,8 @@ jobs:
           cp -a reverse-lab/output/reports/H200 reverse-lab/output/artifact/
           cp reverse-lab/output/reports/H100-ghidra.log reverse-lab/output/artifact/
           cp reverse-lab/output/reports/H200-ghidra.log reverse-lab/output/artifact/
-          (cd reverse-lab/output/artifact && zip -qr ../H3C_Phase03_Evidence.zip .)
-          unzip -l reverse-lab/output/H3C_Phase03_Evidence.zip
+          echo "Evidence files staged for GitHub artifact upload:"
+          find reverse-lab/output/artifact -maxdepth 3 -type f -print | sort
 
       - name: Upload evidence artifact
         uses: actions/upload-artifact@v4
