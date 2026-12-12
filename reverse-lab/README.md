@@ -1,6 +1,6 @@
 # H3C AC Reverse Engineering Lab
 
-This is an isolated work area on branch `h3c-ac-reverse-lab`; it does not modify `main`.
+This is an isolated work area on branch `h3c-ac-reverse-lab`. The `main` branch has not been changed.
 
 ## Phase 03 target
 
@@ -10,26 +10,32 @@ The workflow runs targeted Ghidra analysis on H100 V100R016 and H200 V100R006 AC
 - String-table entries and xrefs, especially `A200`, `EI`, product/model and APDB/WTP strings.
 - Candidate memory accesses for WTP record `+0x68`, `+0xA4`, and `+0xAC`.
 - References to selector values `0xFDF7` and `0xFDFA`.
-- Candidate functions and decompiler line indexes.
+- Candidate functions and decompiler hit line indexes.
 
-## Firmware boundary
+## Firmware handling
 
-This repository is public. Do not commit vendor firmware, extracted root filesystems, AC ELF files, or Ghidra project databases. The workflow downloads firmware from private URLs onto an ephemeral runner and checks both SHA-256 values before extraction.
+This repository is public. Do not commit vendor firmware, extracted root filesystems, AC ELF files, Ghidra project databases, or decompiled source text.
 
 Configure repository Actions secrets:
 
 - `H100_FIRMWARE_URL`: private direct-download URL for the exact H100 image.
 - `H200_FIRMWARE_URL`: private direct-download URL for the exact H200 image.
 
-## Run and download
+The workflow downloads both images to the ephemeral runner and verifies the known SHA-256 values before extraction. Firmware and ELF files are not included in the uploaded artifact.
 
-1. Open **Actions**.
-2. Select **H3C AC Phase 03 reverse analysis**.
-3. Select branch `h3c-ac-reverse-lab` in **Run workflow**.
-4. After completion, open the run and find **Artifacts** at the bottom.
-5. Download `H3C-Phase03-Evidence-<run number>`.
+## Important: first-run Actions UI limitation
 
-The ZIP contains text indexes, function and instruction addresses, string xrefs, decompiler matching line numbers, and logs. It excludes firmware, ELF files, Ghidra databases and decompiled source text because this repository is public. Artifacts expire after 30 days.
+The workflow file currently exists only on `h3c-ac-reverse-lab`. GitHub's manual `workflow_dispatch` UI requires the workflow file to exist on the repository's default branch. Therefore, while `main` remains untouched, the **Run workflow** button will not yet appear in the Actions UI.
+
+To use the UI without moving or modifying application source code, the workflow definition must also be added to the default branch (or the repository's default branch must be changed to `h3c-ac-reverse-lab`). Neither change has been made. GitHub documents this default-branch requirement here: https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow
+
+## Artifact format
+
+After the workflow successfully runs, GitHub displays the downloadable artifact at the bottom of that run's page:
+
+`H3C-Phase03-Evidence-<run number>`
+
+GitHub packages the evidence folder as a ZIP. It contains H100/H200 text indexes, instruction and function addresses, string xrefs, decompiler matching line numbers, ELF header metadata, and logs. It excludes firmware, ELF files, Ghidra databases and decompiled source text because the repository is public. Artifacts expire after 30 days.
 
 ## Evidence discipline
 
