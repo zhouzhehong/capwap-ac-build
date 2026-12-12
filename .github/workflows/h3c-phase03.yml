@@ -1,59 +1,101 @@
 name: H3C AC Phase 03 reverse analysis
+
 on:
   workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: h3c-phase03-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   phase03:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout selected lab branch
+        uses: actions/checkout@v4
         with:
-          ref: h3c-ac-reverse-lab
-      - name: Install tools
+          ref: ${{ github.ref }}
+
+      - name: Install firmware utilities
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools xz-utils file binutils unzip wget
+          sudo apt-get install -y squashfs-tools xz-utils file binutils unzip curl zip
+
+      - name: Install Java runtime for Ghidra
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
       - name: Download private firmware inputs
         env:
           H100_URL: ${{ secrets.H100_FIRMWARE_URL }}
           H200_URL: ${{ secrets.H200_FIRMWARE_URL }}
         run: |
           set -euo pipefail
-          test -n "$H100_URL" || { echo "Missing H100_FIRMWARE_URL secret"; exit 2; }
-          test -n "$H200_URL" || { echo "Missing H200_FIRMWARE_URL secret"; exit 2; }
+          test -n "$H100_URL" || { echo "::error::Missing H100_FIRMWARE_URL secret"; exit 2; }
+          test -n "$H200_URL" || { echo "::error::Missing H200_FIRMWARE_URL secret"; exit 2; }
           mkdir -p reverse-lab/output/firmware
-          curl -fL "$H100_URL" -o reverse-lab/output/firmware/H100V100R016.bin
-          curl -fL "$H200_URL" -o reverse-lab/output/firmware/H200V100R006.bin
-          echo "Expected hashes are checked before extraction."
-          echo "f10e9ed68388d267d74046d167b05fbd79ade332376e1f85577d2129183bd37b  reverse-lab/output/firmware/H100V100R016.bin" | sha256sum -c -
-          echo "5702de54ce7b380e2bd24e2e8d3e26decd8a795a27545f8b28e74cdf42eabe44  reverse-lab/output/firmware/H200V100R006.bin" | sha256sum -c -
-      - name: Extract SquashFS and AC ELF
+          curl --fail --location --silent --show-error "$H100_URL" --output reverse-lab/output/firmware/H100V100R016.bin
+          curl --fail --location --silent --show-error "$H200_URL" --output reverse-lab/output/firmware/H200V100R006.bin
+          echo "f10e9ed68388d267d74046d167b05fbd79ade332376e1f85577d2129183bd37b  reverse-lab/output/firmware/H100V100R016.bin" | sha256sum --check -
+          echo "5702de54ce7b380e2bd24e2e8d3e26decd8a795a27545f8b28e74cdf42eabe44  reverse-lab/output/firmware/H200V100R006.bin" | sha256sum --check -
+
+      - name: Extract root filesystems and AC executables
         run: bash reverse-lab/scripts/extract_from_downloads.sh
-      - name: Install Ghidra Headless
+
+      - name: Install Ghidra 11.4.2
         run: |
-          GHIDRA_VERSION=11.4.2
-          wget -q "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_${GHIDRA_VERSION}_build/ghidra_${GHIDRA_VERSION}_PUBLIC_20251118.zip" -O /tmp/ghidra.zip
+          set -euo pipefail
+          curl --fail --location --silent --show-error \
+            https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.4.2_build/ghidra_11.4.2_PUBLIC_20250826.zip \
+            --output /tmp/ghidra.zip
+          echo "795a02076af16257bd6f3f4736c4fc152ce9ff1f95df35cd47e2adc086e037a6  /tmp/ghidra.zip" | sha256sum --check -
           sudo mkdir -p /opt/ghidra
           sudo unzip -q /tmp/ghidra.zip -d /opt/ghidra
-          echo "GHIDRA_HOME=$(find /opt/ghidra -maxdepth 1 -type d -name 'ghidra_*' | head -n1)" >> "$GITHUB_ENV"
-      - name: Analyze both AC executables
+          GHIDRA_HOME="$(find /opt/ghidra -mindepth 1 -maxdepth 1 -type d -name 'ghidra_*' -print -quit)"
+          test -x "$GHIDRA_HOME/support/analyzeHeadless"
+          echo "GHIDRA_HOME=$GHIDRA_HOME" >> "$GITHUB_ENV"
+
+      - name: Run targeted H100 and H200 evidence collection
         run: |
           set -euo pipefail
           mkdir -p reverse-lab/output/ghidra reverse-lab/output/reports
           for model in H100 H200; do
             "$GHIDRA_HOME/support/analyzeHeadless" \
-              "reverse-lab/output/ghidra" "AC-$model" \
+              reverse-lab/output/ghidra "AC-$model" \
               -import "reverse-lab/output/elf/$model-AC" \
               -analysisTimeoutPerFile 0 \
-              -deleteProject \
+              -scriptPath reverse-lab/ghidra_scripts \
+              -postScript Phase03Evidence.java "$GITHUB_WORKSPACE/reverse-lab/output/reports/$model" \
               2>&1 | tee "reverse-lab/output/reports/$model-ghidra.log"
+            test -s "reverse-lab/output/reports/$model/phase03-index.txt"
+            test -s "reverse-lab/output/reports/$model/strings-xrefs.tsv"
+            test -s "reverse-lab/output/reports/$model/field-accesses.tsv"
+            test -s "reverse-lab/output/reports/$model/candidate-functions.tsv"
           done
-      - name: Upload analysis artifacts
+
+      - name: Build downloadable evidence bundle
+        run: |
+          set -euo pipefail
+          mkdir -p reverse-lab/output/artifact
+          cp reverse-lab/output/reports/input-integrity.txt reverse-lab/output/artifact/
+          cp reverse-lab/output/reports/*-AC-elf-header.txt reverse-lab/output/artifact/
+          cp -a reverse-lab/output/reports/H100 reverse-lab/output/artifact/
+          cp -a reverse-lab/output/reports/H200 reverse-lab/output/artifact/
+          cp reverse-lab/output/reports/H100-ghidra.log reverse-lab/output/artifact/
+          cp reverse-lab/output/reports/H200-ghidra.log reverse-lab/output/artifact/
+          (cd reverse-lab/output/artifact && zip -qr ../H3C_Phase03_Evidence.zip .)
+          unzip -l reverse-lab/output/H3C_Phase03_Evidence.zip
+
+      - name: Upload evidence artifact
         uses: actions/upload-artifact@v4
         with:
-          name: h3c-phase03-h100-h200
-          path: reverse-lab/output/
+          name: H3C-Phase03-Evidence-${{ github.run_number }}
+          path: reverse-lab/output/H3C_Phase03_Evidence.zip
           if-no-files-found: error
           retention-days: 30
