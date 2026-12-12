@@ -1,0 +1,59 @@
+name: H3C AC Phase 03 reverse analysis
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  phase03:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: h3c-ac-reverse-lab
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools xz-utils file binutils unzip wget
+      - name: Download private firmware inputs
+        env:
+          H100_URL: ${{ secrets.H100_FIRMWARE_URL }}
+          H200_URL: ${{ secrets.H200_FIRMWARE_URL }}
+        run: |
+          set -euo pipefail
+          test -n "$H100_URL" || { echo "Missing H100_FIRMWARE_URL secret"; exit 2; }
+          test -n "$H200_URL" || { echo "Missing H200_FIRMWARE_URL secret"; exit 2; }
+          mkdir -p reverse-lab/output/firmware
+          curl -fL "$H100_URL" -o reverse-lab/output/firmware/H100V100R016.bin
+          curl -fL "$H200_URL" -o reverse-lab/output/firmware/H200V100R006.bin
+          echo "Expected hashes are checked before extraction."
+          echo "f10e9ed68388d267d74046d167b05fbd79ade332376e1f85577d2129183bd37b  reverse-lab/output/firmware/H100V100R016.bin" | sha256sum -c -
+          echo "5702de54ce7b380e2bd24e2e8d3e26decd8a795a27545f8b28e74cdf42eabe44  reverse-lab/output/firmware/H200V100R006.bin" | sha256sum -c -
+      - name: Extract SquashFS and AC ELF
+        run: bash reverse-lab/scripts/extract_from_downloads.sh
+      - name: Install Ghidra Headless
+        run: |
+          GHIDRA_VERSION=11.4.2
+          wget -q "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_${GHIDRA_VERSION}_build/ghidra_${GHIDRA_VERSION}_PUBLIC_20251118.zip" -O /tmp/ghidra.zip
+          sudo mkdir -p /opt/ghidra
+          sudo unzip -q /tmp/ghidra.zip -d /opt/ghidra
+          echo "GHIDRA_HOME=$(find /opt/ghidra -maxdepth 1 -type d -name 'ghidra_*' | head -n1)" >> "$GITHUB_ENV"
+      - name: Analyze both AC executables
+        run: |
+          set -euo pipefail
+          mkdir -p reverse-lab/output/ghidra reverse-lab/output/reports
+          for model in H100 H200; do
+            "$GHIDRA_HOME/support/analyzeHeadless" \
+              "reverse-lab/output/ghidra" "AC-$model" \
+              -import "reverse-lab/output/elf/$model-AC" \
+              -analysisTimeoutPerFile 0 \
+              -deleteProject \
+              2>&1 | tee "reverse-lab/output/reports/$model-ghidra.log"
+          done
+      - name: Upload analysis artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: h3c-phase03-h100-h200
+          path: reverse-lab/output/
+          if-no-files-found: error
+          retention-days: 30
