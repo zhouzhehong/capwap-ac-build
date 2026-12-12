@@ -337,6 +337,34 @@ jobs:
           grep -Fq 'tests/run_a200g_rtk_peer_gate.sh' "$SRC/.github/workflows/a200g-static-checks.yml"
           echo "PASS: exact RF/slot/peer-gate source markers"
 
+      - name: apply-phase06-minimal-configure-response
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          PATCH_B64="tools/a200g-phase06-minimal-configure.patch.gz.b64"
+          PATCH_FILE="$RUNNER_TEMP/a200g-phase06-minimal-configure.patch"
+          test "$(wc -c < "$PATCH_B64")" -eq 4384
+          echo "57628f925542f26b864b813bd7ba4561dde0bb641ee5e9927ccd915c942417a5  $PATCH_B64" | sha256sum -c -
+          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
+          test -s "$PATCH_FILE"
+          echo "622ee2392c180257f91fccc32a2cc84f5f871da9e33d76d8c7f5dc5dfcdf0b5d  $PATCH_FILE" | sha256sum -c -
+
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
+            echo "PATCHED: Phase 06 minimal A200G Type 6 Configure Response"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+            echo "PASS: Phase 06 minimal Configure Response patch is already applied"
+          else
+            echo "FAIL: source is not the audited Run 105 tree or fully patched Phase 06 tree"
+            exit 1
+          fi
+
+          python3 "$SRC/tests/check_a200g_minimal_configure_response.py"
+          grep -Fq 'rtk_enable=0' "$SRC/rtk.conf"
+          grep -Fq 'rtk_slot_layout_complete=0' "$SRC/rtk.conf"
+          echo "PASS: WLAN auto-push remains explicitly disabled by default"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
