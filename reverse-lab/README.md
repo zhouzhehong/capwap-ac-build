@@ -14,8 +14,8 @@ Do not repeat completed Join Request work unless a Phase 03 data-flow reference 
 ## Firmware handling
 This repository is public. Do not commit vendor firmware images or extracted proprietary ELF files.
 The workflow expects private GitHub Actions secrets:
-- `H100_FIRMWARE_B64`
-- `H200_FIRMWARE_B64`
+- `H100_FIRMWARE_URL`
+- `H200_FIRMWARE_URL`
 
 Secret values are never printed. The workflow stops if either secret is absent.
 
