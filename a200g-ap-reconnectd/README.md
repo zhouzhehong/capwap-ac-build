@@ -17,11 +17,12 @@ The default pool must be reserved for AP management and kept outside DHCP dynami
 
 An IP-to-MAC ARP row alone cannot reliably distinguish two devices that claim the same IPv4 address. The helper therefore:
 
-1. Reads bridge FDB and ARP tables and recognizes only the two exact MAC addresses. It never scans an IP subnet.
-2. Uses `ip neigh replace 192.168.122.1 lladdr 10:19:65:1f:f1:b0 dev eth0.2 nud permanent` to direct the temporary Telnet connection to AP2's exact MAC.
-3. Enters the AP's `debugshell`, checks `ifconfig br0`, and only when the responding AP shows the factory address sends `ifconfig br0 <assigned-IP> up`.
-4. Immediately restores the `.1` neighbor entry to AP1's fixed MAC. It then verifies AP2 by connecting to its assigned address and checking `ifconfig br0` again.
-5. Refuses the change if the configured target IP or factory IP is already mapped to an unexpected MAC, if the AP reports an unexpected `br0` address, or if MAC-directed neighbor setup fails.
+1. Reads `/proc/net/arp` and recognizes only exact matches for the two configured AP MACs. It never enumerates or scans the subnet.
+2. Uses AP2's current ARP-resolved IP as the Telnet destination. For the field-observed case `192.168.122.110 -> 10:19:65:1f:f1:b0`, it pins that unique IP to AP2's MAC and connects directly; it does not assume AP2 is still at `.1`.
+3. Treats `bridge fdb show` as optional diagnostic enhancement only. A missing `bridge` command, a non-zero exit, or an empty FDB (such as a routed `eth0.2` VLAN) does not block ARP processing.
+4. Enters AP2's `debugshell`, verifies that `ifconfig br0` matches the ARP-resolved current IP, then sends `ifconfig br0 <assigned-IP> up`. It pins the chosen target IP to AP2's exact MAC and verifies the new address by Telnet read-back.
+5. When AP2 is still on the shared factory `.1`, the helper uses a temporary MAC-specific neighbor entry for AP2 and restores `.1` to AP1 immediately after the address command. For a unique current IP such as `.110`, AP1's `.1` mapping is not touched.
+6. Refuses the change if the configured target IP or current IP is mapped to an unexpected MAC, if AP2 reports an unexpected `br0` address, or if MAC-directed neighbor setup fails.
 
 The AP command is grounded in the original A200G V100R005 `/etc/rc` startup script, which itself brings up the management bridge with `ifconfig br0 192.168.122.1 up`. The helper changes only the live interface address; the AP firmware/startup files and persistent CMO are not modified. On reboot, the vendor boot script returns to .1 and the manager reapplies AP2's saved address.
 
@@ -42,7 +43,7 @@ It writes only volatile OID 254 when the value is absent or incorrect. It never 
 
 `config/a200g-ap-reconnectd.conf` is installed root-readable only. Important fields:
 
-- `management_interface`: AC-side L3 interface for the AP management subnet; defaults to `eth0.2`.
+- `management_interface`: AC-side L3 interface for the AP management subnet; defaults to `eth0.2`. This may be a routed VLAN rather than a Linux bridge port; the helper no longer requires it to have an FDB.
 - `management_ip_start/end`: reserved randomized pool; defaults to octets 240–250.
 - `assignment_file`: persistent helper-side AP2 address mapping on the AC.
 - `ip_bin`: iproute2 binary used only for MAC-specific neighbor entries.
