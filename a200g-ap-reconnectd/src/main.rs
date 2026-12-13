@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::os::unix::fs::PermissionsExt;
 
 const ACINFO_VALUE: &str = "1;192.168.122.2;";
 const DEBUG_SHELL_COMMAND: &str = "debugshell";
@@ -31,6 +32,11 @@ const AP_DEVICES: [(&str, &str); 2] = [
 struct Config {
     bridge_bin: PathBuf,
     arp_table: PathBuf,
+    ip_bin: PathBuf,
+    management_interface: String,
+    assignment_file: PathBuf,
+    management_ip_start: u8,
+    management_ip_end: u8,
     poll_interval: Duration,
     tcp_probe_timeout: Duration,
     telnet_timeout: Duration,
@@ -47,6 +53,11 @@ impl Default for Config {
         Self {
             bridge_bin: PathBuf::from("/usr/sbin/bridge"),
             arp_table: PathBuf::from("/proc/net/arp"),
+            ip_bin: PathBuf::from("/sbin/ip"),
+            management_interface: "eth0.2".to_string(),
+            assignment_file: PathBuf::from("/etc/a200g-ap-reconnectd.ap2-ip"),
+            management_ip_start: 240,
+            management_ip_end: 250,
             poll_interval: Duration::from_millis(1000),
             tcp_probe_timeout: Duration::from_millis(700),
             telnet_timeout: Duration::from_secs(10),
@@ -81,6 +92,11 @@ impl Config {
             match key.trim() {
                 "bridge_bin" => cfg.bridge_bin = PathBuf::from(value),
                 "arp_table" => cfg.arp_table = PathBuf::from(value),
+                "ip_bin" => cfg.ip_bin = PathBuf::from(value),
+                "management_interface" => cfg.management_interface = value,
+                "assignment_file" => cfg.assignment_file = PathBuf::from(value),
+                "management_ip_start" => cfg.management_ip_start = parse_num(&value, line_no)?,
+                "management_ip_end" => cfg.management_ip_end = parse_num(&value, line_no)?,
                 "poll_interval_ms" => cfg.poll_interval = Duration::from_millis(parse_num(&value, line_no)?),
                 "tcp_probe_timeout_ms" => cfg.tcp_probe_timeout = Duration::from_millis(parse_num(&value, line_no)?),
                 "telnet_timeout_seconds" => cfg.telnet_timeout = Duration::from_secs(parse_num(&value, line_no)?),
@@ -103,6 +119,11 @@ impl Config {
             || cfg.offline_failures == 0
             || cfg.runtime_check_interval < Duration::from_secs(5)
             || cfg.telnet_port == 0
+            || cfg.management_ip_start < 3
+            || cfg.management_ip_end > 254
+            || cfg.management_ip_start > cfg.management_ip_end
+            || cfg.management_interface.is_empty()
+            || !cfg.management_interface.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
             || cfg.username.is_empty()
             || cfg.password.is_empty()
             || (cfg.username.contains('\r') || cfg.username.contains('\n'))
@@ -512,57 +533,313 @@ fn candidate_ips(mac: &str, arp: &HashMap<String, Vec<Ipv4Addr>>) -> Vec<Ipv4Add
     arp.get(mac).cloned().unwrap_or_default()
 }
 
-fn process_ap(label: &str, mac: &str, cfg: &Config, fdb: &HashSet<String>, arp: &HashMap<String, Vec<Ipv4Addr>>, state: &mut ApState) {
-    let fdb_seen = fdb.contains(mac);
-    let arp_ips = arp.get(mac);
-    if !fdb_seen && arp_ips.is_none() {
+fn parse_arp_owners(text: &str) -> HashMap<Ipv4Addr, String> {
+    let mut owners = HashMap::new();
+    for line in text.lines().skip(1) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 4 {
+            continue;
+        }
+        let Ok(ip) = fields[0].parse::<Ipv4Addr>() else { continue };
+        let flags = fields[2].trim_start_matches("0x");
+        if u32::from_str_radix(flags, 16).unwrap_or(0) == 0 {
+            continue;
+        }
+        if let Some(mac) = normalize_mac(fields[3]) {
+            owners.insert(ip, mac);
+        }
+    }
+    owners
+}
+
+fn is_management_subnet(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    octets[0] == 192 && octets[1] == 168 && octets[2] == 122
+}
+
+fn choose_management_ip(
+    start: u8,
+    end: u8,
+    used: &HashSet<Ipv4Addr>,
+    seed: u64,
+) -> Option<Ipv4Addr> {
+    if start > end || start < 3 || end > 254 {
+        return None;
+    }
+    let count = u64::from(end - start) + 1;
+    let first = seed % count;
+    for offset in 0..count {
+        let octet = start + ((first + offset) % count) as u8;
+        let candidate = Ipv4Addr::new(192, 168, 122, octet);
+        if candidate != Ipv4Addr::new(192, 168, 122, 1)
+            && candidate != Ipv4Addr::new(192, 168, 122, 2)
+            && !used.contains(&candidate)
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn load_or_allocate_ap2_ip(cfg: &Config) -> io::Result<Ipv4Addr> {
+    if cfg.assignment_file.exists() {
+        let text = fs::read_to_string(&cfg.assignment_file)?;
+        let ip = text.trim().parse::<Ipv4Addr>().map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "AP2 assignment file contains an invalid IPv4 address")
+        })?;
+        let octet = ip.octets()[3];
+        if !is_management_subnet(ip)
+            || octet < cfg.management_ip_start
+            || octet > cfg.management_ip_end
+            || ip == Ipv4Addr::new(192, 168, 122, 1)
+            || ip == Ipv4Addr::new(192, 168, 122, 2)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "AP2 assignment file is outside the configured 192.168.122.x pool",
+            ));
+        }
+        return Ok(ip);
+    }
+
+    let arp_text = fs::read_to_string(&cfg.arp_table)?;
+    let owners = parse_arp_owners(&arp_text);
+    // If AP2 already has an address in the configured pool, adopt it rather
+    // than changing a live device just because the helper's state file is new.
+    if let Some((ip, _)) = owners.iter().find(|(ip, mac)| {
+        mac.as_str() == AP_DEVICES[1].1
+            && is_management_subnet(**ip)
+            && ip.octets()[3] >= cfg.management_ip_start
+            && ip.octets()[3] <= cfg.management_ip_end
+    }) {
+        persist_assignment(&cfg.assignment_file, *ip)?;
+        return Ok(*ip);
+    }
+
+    let used: HashSet<Ipv4Addr> = owners.keys().copied().collect();
+    let seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64
+        ^ u64::from(std::process::id());
+    let ip = choose_management_ip(cfg.management_ip_start, cfg.management_ip_end, &used, seed)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "no free address in configured AP2 management pool"))?;
+    persist_assignment(&cfg.assignment_file, ip)?;
+    Ok(ip)
+}
+
+fn persist_assignment(path: &Path, ip: Ipv4Addr) -> io::Result<()> {
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(format!(".tmp.{}", std::process::id()));
+    let tmp_path = PathBuf::from(tmp);
+    fs::write(&tmp_path, format!("{ip}\n"))?;
+    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+    fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+fn run_ip_neigh_replace(cfg: &Config, ip: Ipv4Addr, mac: &str) -> io::Result<()> {
+    let status = Command::new(&cfg.ip_bin)
+        .arg("neigh").arg("replace").arg(ip.to_string())
+        .arg("lladdr").arg(mac).arg("dev").arg(&cfg.management_interface)
+        .arg("nud").arg("permanent")
+        .stdin(Stdio::null())
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::new(
+            io::ErrorKind::Other,
+            format!("ip neigh replace for {ip} on {} failed: {status}", cfg.management_interface),
+        ));
+    }
+    Ok(())
+}
+
+fn arp_owner(cfg: &Config, ip: Ipv4Addr) -> io::Result<Option<String>> {
+    let text = fs::read_to_string(&cfg.arp_table)?;
+    Ok(parse_arp_owners(&text).remove(&ip))
+}
+
+fn inspect_ap_br0(ip: Ipv4Addr, cfg: &Config) -> io::Result<String> {
+    let mut telnet = TelnetSession::connect(ip, cfg)?;
+    telnet.login(cfg)?;
+    telnet.enter_debug_shell(cfg.telnet_timeout)?;
+    telnet.command("ifconfig br0", cfg.telnet_timeout)
+}
+
+/// AP1 deliberately remains at the vendor factory address. It is the already
+/// working AP and is never sent an interface-address command.
+fn restore_ap1_neighbor(cfg: &Config) {
+    if let Err(e) = run_ip_neigh_replace(cfg, Ipv4Addr::new(192, 168, 122, 1), AP_DEVICES[0].1) {
+        log("WARN", &format!("could not restore AP1's factory-IP neighbor mapping: {e}"));
+    }
+}
+
+/// AP2 is addressed by MAC, not by trusting the shared .1 ARP row:
+/// temporarily pin .1 to AP2, send the vendor-verified ifconfig operation in
+/// debugshell, restore .1 to AP1, then verify AP2 on its unique address.
+fn ensure_ap2_management_ip(cfg: &Config, target_ip: Ipv4Addr) -> io::Result<BootstrapResult> {
+    let ap2_mac = AP_DEVICES[1].1;
+    let ap1_mac = AP_DEVICES[0].1;
+    let factory_ip = Ipv4Addr::new(192, 168, 122, 1);
+
+    if let Some(owner) = arp_owner(cfg, target_ip)? {
+        if owner != ap2_mac {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!("reserved AP2 address {target_ip} is currently mapped to unexpected MAC {owner}"),
+            ));
+        }
+    }
+
+    // First determine whether AP2 already has its assigned address (e.g. the
+    // helper restarted while the AP remained online).
+    run_ip_neigh_replace(cfg, target_ip, ap2_mac)?;
+    if tcp_port_open(target_ip, cfg.telnet_port, cfg.tcp_probe_timeout) {
+        if let Ok(output) = inspect_ap_br0(target_ip, cfg) {
+            if output.contains(&target_ip.to_string()) {
+                return Ok(BootstrapResult::AlreadyCorrect);
+            }
+        }
+    }
+
+    if let Some(owner) = arp_owner(cfg, factory_ip)? {
+        if owner != ap1_mac && owner != ap2_mac {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!("factory address {factory_ip} is mapped to unexpected MAC {owner}; refusing to redirect it"),
+            ));
+        }
+    }
+
+    // The shared factory IP can appear in ARP for only one AP. Override the
+    // neighbor entry with AP2's fixed MAC so the Telnet session reaches AP2.
+    run_ip_neigh_replace(cfg, factory_ip, ap2_mac)?;
+    let assignment_result = (|| -> io::Result<()> {
+        let mut telnet = TelnetSession::connect(factory_ip, cfg)?;
+        telnet.login(cfg)?;
+        telnet.enter_debug_shell(cfg.telnet_timeout)?;
+        let current = telnet.command("ifconfig br0", cfg.telnet_timeout)?;
+        if current.contains(&target_ip.to_string()) {
+            return Ok(());
+        }
+        if !current.contains(&factory_ip.to_string()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("AP2 br0 has an unexpected address; refusing to overwrite it: {}", current.trim()),
+            ));
+        }
+        let command = format!("ifconfig br0 {target_ip} up");
+        log("INFO", &format!("AP2 ({ap2_mac}): submitting runtime management-IP change to {target_ip}"));
+        // Changing br0's address tears down this Telnet route. Do not wait for
+        // a prompt that may never arrive after the address is replaced.
+        telnet.send_line(&command)?;
+        Ok(())
+    })();
+
+    // Never leave the shared .1 neighbor entry pointing at AP2. AP1 owns .1
+    // and must remain reachable without changing its address or CAPWAP state.
+    let restore_result = run_ip_neigh_replace(cfg, factory_ip, ap1_mac);
+    assignment_result?;
+    restore_result?;
+
+    // Pin only the exact persistent AP2 address; it is not a subnet scan.
+    run_ip_neigh_replace(cfg, target_ip, ap2_mac)?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        if tcp_port_open(target_ip, cfg.telnet_port, cfg.tcp_probe_timeout) {
+            let output = inspect_ap_br0(target_ip, cfg)?;
+            if output.contains(&target_ip.to_string()) {
+                log("INFO", &format!("AP2 ({ap2_mac}) management IP verified at {target_ip}"));
+                return Ok(BootstrapResult::SetAndVerified);
+            }
+        }
+        thread::sleep(Duration::from_millis(400));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!("AP2 did not answer Telnet on {target_ip} with the expected br0 address"),
+    ))
+}
+
+fn process_ap1(cfg: &Config, arp: &HashMap<String, Vec<Ipv4Addr>>, state: &mut ApState) {
+    let label = AP_DEVICES[0].0;
+    let mac = AP_DEVICES[0].1;
+    let ips = candidate_ips(mac, arp);
+    if ips.is_empty() {
         state.mark_port_closed(cfg.offline_failures);
         return;
     }
-    let ips = candidate_ips(mac, arp);
-    if ips.is_empty() {
-        // The MAC may already be visible in bridge FDB, but until the kernel
-        // has an IP<->MAC neighbor row there is no safe address to contact.
-        return;
-    }
-
-    let mut open_ip = None;
-    for ip in ips {
-        if tcp_port_open(ip, cfg.telnet_port, cfg.tcp_probe_timeout) {
-            open_ip = Some(ip);
-            break;
-        }
-    }
-    let Some(ip) = open_ip else {
+    let Some(ip) = ips.into_iter().find(|ip| tcp_port_open(*ip, cfg.telnet_port, cfg.tcp_probe_timeout)) else {
         state.mark_port_closed(cfg.offline_failures);
         return;
     };
-
     state.mark_port_open(ip);
     let now = Instant::now();
-    if state.next_retry.map_or(false, |deadline| now < deadline) {
+    if state.next_retry.map_or(false, |deadline| now < deadline)
+        || (state.bootstrapped && state.next_runtime_check.map_or(false, |deadline| now < deadline))
+    {
         return;
     }
-    if state.bootstrapped && state.next_runtime_check.map_or(false, |deadline| now < deadline) {
-        return;
-    }
-
-    log("INFO", &format!("{label} ({mac}) is online; checking runtime acinfo through Telnet at {ip}"));
     match ensure_runtime_acinfo(ip, cfg) {
-        Ok(BootstrapResult::AlreadyCorrect) => {
-            log("INFO", &format!("{label} ({mac}): runtime acinfo already correct; no write performed"));
-            state.bootstrapped = true;
-            state.next_retry = None;
-            state.next_runtime_check = Some(Instant::now() + cfg.runtime_check_interval);
-        }
-        Ok(BootstrapResult::SetAndVerified) => {
-            log("INFO", &format!("{label} ({mac}): volatile OID 254 acinfo set and read-back verified; AP should send CAPWAP Discovery"));
+        Ok(_) => {
+            log("INFO", &format!("{label} ({mac}): AP1 address remains untouched; runtime acinfo verified"));
             state.bootstrapped = true;
             state.next_retry = None;
             state.next_runtime_check = Some(Instant::now() + cfg.runtime_check_interval);
         }
         Err(e) => {
-            log("WARN", &format!("{label} ({mac}) bootstrap attempt failed: {e}; retrying after {}s", cfg.retry_delay.as_secs()));
+            log("WARN", &format!("{label} ({mac}) runtime acinfo check failed: {e}"));
+            state.next_retry = Some(Instant::now() + cfg.retry_delay);
+            state.next_runtime_check = None;
+        }
+    }
+}
+
+fn process_ap2(cfg: &Config, target_ip: Ipv4Addr, fdb: &HashSet<String>, state: &mut ApState) {
+    let label = AP_DEVICES[1].0;
+    let mac = AP_DEVICES[1].1;
+    if !fdb.contains(mac) {
+        state.mark_port_closed(cfg.offline_failures);
+        return;
+    }
+
+    if !tcp_port_open(target_ip, cfg.telnet_port, cfg.tcp_probe_timeout) {
+        state.mark_port_closed(cfg.offline_failures);
+    } else {
+        state.mark_port_open(target_ip);
+    }
+
+    let now = Instant::now();
+    if state.next_retry.map_or(false, |deadline| now < deadline)
+        || (state.bootstrapped && state.next_runtime_check.map_or(false, |deadline| now < deadline))
+    {
+        return;
+    }
+
+    match ensure_ap2_management_ip(cfg, target_ip) {
+        Ok(ip_result) => {
+            match ensure_runtime_acinfo(target_ip, cfg) {
+                Ok(_) => {
+                    let description = match ip_result {
+                        BootstrapResult::AlreadyCorrect => "already at its assigned address",
+                        BootstrapResult::SetAndVerified => "management address changed and verified",
+                    };
+                    log("INFO", &format!("{label} ({mac}): {description}; runtime acinfo verified at {target_ip}"));
+                    state.mark_port_open(target_ip);
+                    state.bootstrapped = true;
+                    state.next_retry = None;
+                    state.next_runtime_check = Some(Instant::now() + cfg.runtime_check_interval);
+                }
+                Err(e) => {
+                    log("WARN", &format!("{label} ({mac}) runtime acinfo failed at {target_ip}: {e}"));
+                    state.next_retry = Some(Instant::now() + cfg.retry_delay);
+                    state.next_runtime_check = None;
+                }
+            }
+        }
+        Err(e) => {
+            log("WARN", &format!("{label} ({mac}) management-IP/bootstrap attempt failed: {e}; retrying after {}s", cfg.retry_delay.as_secs()));
+            restore_ap1_neighbor(cfg);
             state.next_retry = Some(Instant::now() + cfg.retry_delay);
             state.next_runtime_check = None;
         }
@@ -572,26 +849,32 @@ fn process_ap(label: &str, mac: &str, cfg: &Config, fdb: &HashSet<String>, arp: 
 fn run(config_path: &Path) -> io::Result<()> {
     let cfg = Config::load(config_path)?;
     let targets = target_macs();
-    let mut states: HashMap<String, ApState> = AP_DEVICES
-        .iter()
-        .map(|(_, mac)| (mac.to_string(), ApState::default()))
-        .collect();
+    let ap2_ip = load_or_allocate_ap2_ip(&cfg)?;
+    let mut ap1_state = ApState::default();
+    let mut ap2_state = ApState::default();
 
-    log("INFO", "A200G AP reconnect monitor started; AC process will not be restarted");
-    for (label, mac) in AP_DEVICES {
-        log("INFO", &format!("watching {label}: {mac}"));
-    }
-    log("INFO", &format!("AC runtime target: cm set_val 254 acinfo \"{ACINFO_VALUE}\"; persistent OID 0 and cm save are disabled"));
+    log("INFO", "A200G dual-AP management monitor started; DHCP and CAPWAP AC are not modified");
+    log("INFO", &format!("AP1 {} remains at factory management address 192.168.122.1", AP_DEVICES[0].1));
+    log("INFO", &format!("AP2 {} is assigned persistent management address {ap2_ip}", AP_DEVICES[1].1));
+    log("INFO", &format!("MAC-directed neighbor interface: {}; AP interface: br0", cfg.management_interface));
+    log("INFO", &format!("AP2 assignment pool: 192.168.122.{}-192.168.122.{}", cfg.management_ip_start, cfg.management_ip_end));
+    log("INFO", &format!("AC runtime target remains cm set_val 254 acinfo \"{ACINFO_VALUE}\"; persistent AP OID 0 and cm save are disabled"));
 
     let mut last_snapshot_error: Option<Instant> = None;
     loop {
         match read_network_snapshot(&cfg, &targets) {
             Ok((fdb, arp)) => {
-                for (label, mac) in AP_DEVICES {
-                    if let Some(state) = states.get_mut(mac) {
-                        process_ap(label, mac, &cfg, &fdb, &arp, state);
+                // Migrate AP2 first; it is always selected by its exact MAC
+                // while both units still report the same factory IPv4 address.
+                process_ap2(&cfg, ap2_ip, &fdb, &mut ap2_state);
+                // Restore .1 to AP1 so its existing CAPWAP session and
+                // management path are never redirected to AP2.
+                if fdb.contains(AP_DEVICES[0].1) {
+                    if let Err(e) = run_ip_neigh_replace(&cfg, Ipv4Addr::new(192, 168, 122, 1), AP_DEVICES[0].1) {
+                        log("WARN", &format!("cannot pin factory address to AP1 MAC: {e}"));
                     }
                 }
+                process_ap1(&cfg, &arp, &mut ap1_state);
             }
             Err(e) => {
                 if last_snapshot_error.map_or(true, |last| last.elapsed() >= Duration::from_secs(30)) {
@@ -681,6 +964,26 @@ mod tests {
         assert_eq!(SET_ACINFO_COMMAND, "cm set_val 254 acinfo \"1;192.168.122.2;\"");
         assert!(!SET_ACINFO_COMMAND.contains("cm save"));
         assert!(!SET_ACINFO_COMMAND.contains("set_val 0"));
+    }
+
+    #[test]
+    fn ap2_management_ip_selection_is_randomized_but_excludes_reserved_and_used_ips() {
+        let mut used = HashSet::new();
+        used.insert(Ipv4Addr::new(192, 168, 122, 240));
+        let ip = choose_management_ip(240, 242, &used, 0).unwrap();
+        assert!(ip.octets()[3] >= 240 && ip.octets()[3] <= 242);
+        assert_ne!(ip, Ipv4Addr::new(192, 168, 122, 240));
+        assert_ne!(ip, Ipv4Addr::new(192, 168, 122, 1));
+        assert_ne!(ip, Ipv4Addr::new(192, 168, 122, 2));
+        assert_eq!(choose_management_ip(240, 240, &used, 0), None);
+    }
+
+    #[test]
+    fn arp_owner_parser_keeps_mac_identity_and_ignores_incomplete_rows() {
+        let text = "IP address HW type Flags HW address Mask Device\n192.168.122.1 0x1 0x6 10:19:65:1f:f1:80 * eth0.2\n192.168.122.240 0x1 0x0 10:19:65:20:3d:4f * eth0.2\n";
+        let owners = parse_arp_owners(text);
+        assert_eq!(owners.get(&Ipv4Addr::new(192, 168, 122, 1)).map(String::as_str), Some(AP_DEVICES[0].1));
+        assert!(!owners.contains_key(&Ipv4Addr::new(192, 168, 122, 240)));
     }
 
     fn read_telnet_line(stream: &mut TcpStream) -> io::Result<String> {
