@@ -19,7 +19,7 @@ checks = {
     "missing bridge binary is non-fatal and ARP fallback is logged": "continuing with exact-MAC ARP lookup" in src,
     "AP2 is discovered by exact-MAC ARP rather than FDB": "let mut candidates = candidate_ips(mac, arp);" in src,
     "AP2 migration uses the ARP-resolved current IP": "ensure_ap2_management_ip(cfg, target_ip, current_ip)" in src,
-    "AP2 no longer hard-requires an FDB entry": !ap2_fn.includes("fdb.contains(mac)"),
+    "AP2 no longer hard-requires an FDB entry": "fdb.contains(mac)" not in ap2_fn,
     "reads kernel ARP table": '"/proc/net/arp"' in src or "arp_table" in src,
     "resolves only exact fixed AP MACs": "targets.contains(&mac)" in src,
     "AP1 management address is never changed": "ifconfig br0" not in ap1_fn and "send_line(&command)" not in ap1_fn,
