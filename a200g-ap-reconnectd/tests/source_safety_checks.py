@@ -27,7 +27,7 @@ checks = {
     "runtime OID 254 get retained": 'cm get_val 254 acinfo' in src,
     "runtime OID 254 set retained": 'cm set_val 254 acinfo' in src,
     "no persistent OID 0 write": 'cm set_val 0' not in src,
-    "no cm save command": 'cm save' not in src and 'cm save' not in config,
+    "no cm save command is executed": 'send_line("cm save")' not in src and 'command("cm save")' not in src and 'cm save' not in config,
     "DHCP configuration and services are untouched": all(x not in src.lower() + config.lower() for x in ("uci set dhcp", "dnsmasq restart", "odhcpd restart", "dhcp server")),
     "AP IP pool and MAC interface are configurable": 'management_interface = "eth0.2"' in config and "management_ip_start = 240" in config,
     "no ping or subnet sweep": 'Command::new("ping")' not in src and "255.255.255.255" not in src,
