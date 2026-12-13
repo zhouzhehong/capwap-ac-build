@@ -423,6 +423,44 @@ jobs:
           python3 "$SRC/tools/check_a200g_integration.py"
           echo "PASS: Type 65009 suppression no-op patch and regression checks"
 
+      - name: apply-a200g-same-ip-mac-l2-peer-path
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          B64="$RUNNER_TEMP/a200g-same-ip-mac-l2.patch.gz.b64"
+          PATCH="$RUNNER_TEMP/a200g-same-ip-mac-l2.patch"
+          cat \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.00 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x0 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x1 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x2 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x3 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x4 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.02 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.03 \
+            > "$B64"
+          test "$(wc -c < "$B64")" -eq 24336
+          echo "dd40e3ae1d9311ca8ad0e5106344aa19a7beb61ad66bc63d035954441bdd34fe  $B64" | sha256sum -c -
+          base64 -d "$B64" | gzip -dc > "$PATCH"
+          test -s "$PATCH"
+          echo "86a8c2239835ef8cbe9a01dea6604006f25e76b92c48cccf7331e7399a2b8dd3  $PATCH" | sha256sum -c -
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -s -p1 -d "$SRC" < "$PATCH"
+            echo "PATCHED: same-IP dual A200G MAC/VLAN peer identity and L2 send path"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+            echo "PASS: same-IP dual A200G peer patch already applied"
+          else
+            echo "FAIL: patch does not match the audited AC source baseline; refusing partial application"
+            exit 1
+          fi
+          test -s "$SRC/A200GPeerL2.c"
+          test -s "$SRC/A200GPeerL2.h"
+          grep -Fq 'SO_ATTACH_FILTER' "$SRC/ACMultiHomedSocket.c"
+          grep -Fq 'A200GPeerL2SendUdp' "$SRC/CWNetwork.c"
+          grep -Fq 'A200GPeerL2IdentityEqual' "$SRC/A200GRtkPeerGate.c"
+          echo "PASS: L2 peer receive/filter/send and per-MAC Type 65009 gate are present"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
@@ -529,6 +567,7 @@ jobs:
           bash tests/run_ac_process_lock.sh
           bash tests/test_capwap_ac_startup_migration.sh
           bash tests/run_a200g_rtk_peer_gate.sh
+          bash tests/run_a200g_peer_l2.sh
           sh -n files/etc/init.d/capwap-ac
           sh -n tools/migrate_capwap_ac_startup.sh
           python3 tools/check_capwap_enum.py --expect-mode 0
