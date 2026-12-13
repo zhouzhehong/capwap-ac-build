@@ -584,11 +584,11 @@ jobs:
         run: |
           set -euo pipefail
           SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          B64="tools/a200g-peer-mac-recovery.patch.gz.b64"
+          PATCH_GZ="tools/a200g-peer-mac-recovery.patch.gz"
           PATCH="$RUNNER_TEMP/a200g-peer-mac-recovery.patch"
-          test "$(wc -c < "$B64")" -eq 9140
-          echo "e20ac82b9285490523c7a06c9609b50590038f5bc34e05ce067ae6dba80038e7  $B64" | sha256sum -c -
-          base64 -d "$B64" | gzip -dc > "$PATCH"
+          test "$(wc -c < "$PATCH_GZ")" -eq 6854
+          echo "e4e8107bc3d295f96a33fc2c051d44edf85fe92c4acabd13ed86093530102c51  $PATCH_GZ" | sha256sum -c -
+          gzip -dc "$PATCH_GZ" > "$PATCH"
           test -s "$PATCH"
           echo "7c36e0b4bc8221f9ed6d663a3da9c1164d576edb77f690596bb02b8ae6995284  $PATCH" | sha256sum -c -
           if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
