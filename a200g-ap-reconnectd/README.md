@@ -18,7 +18,7 @@ The default pool must be reserved for AP management and kept outside DHCP dynami
 An IP-to-MAC ARP row alone cannot reliably distinguish two devices that claim the same IPv4 address. The helper therefore:
 
 1. Reads `/proc/net/arp` and recognizes only exact matches for the two configured AP MACs. It never enumerates or scans the subnet.
-2. Uses AP2's current ARP-resolved IP as the Telnet destination. For the field-observed case `192.168.122.110 -> 10:19:65:1f:f1:b0`, it pins that unique IP to AP2's MAC and connects directly; it does not assume AP2 is still at `.1`.
+2. Uses AP2's current ARP-resolved IP as the Telnet destination. For the field-observed case `192.168.122.110 -> 10:19:65:1f:f1:b0`, it connects directly through the existing ARP mapping without creating a permanent neighbor override; it does not assume AP2 is still at `.1`.
 3. Treats `bridge fdb show` as optional diagnostic enhancement only. A missing `bridge` command, a non-zero exit, or an empty FDB (such as a routed `eth0.2` VLAN) does not block ARP processing.
 4. Enters AP2's `debugshell`, verifies that `ifconfig br0` matches the ARP-resolved current IP, then sends `ifconfig br0 <assigned-IP> up`. It pins the chosen target IP to AP2's exact MAC and verifies the new address by Telnet read-back.
 5. When AP2 is still on the shared factory `.1`, the helper uses a temporary MAC-specific neighbor entry for AP2 and restores `.1` to AP1 immediately after the address command. For a unique current IP such as `.110`, AP1's `.1` mapping is not touched.
