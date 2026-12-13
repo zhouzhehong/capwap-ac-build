@@ -464,6 +464,21 @@ jobs:
             echo "FAIL: patch does not match the audited AC source baseline; refusing partial application"
             exit 1
           fi
+          FIX_B64="tools/a200g-same-ip-mac-l2-compile-fix.patch.gz.b64"
+          FIX="$RUNNER_TEMP/a200g-same-ip-mac-l2-compile-fix.patch"
+          echo "5768a1128ef23478c4d40f37335945aaa57691397c2ebfb19d7439569e33bca8  $FIX_B64" | sha256sum -c -
+          base64 -d "$FIX_B64" | gzip -dc > "$FIX"
+          test -s "$FIX"
+          echo "50b942fcbfc414760318a346fc59ed0fcab4c7e03444d1ea1df96ba86e789313  $FIX" | sha256sum -c -
+          if patch --dry-run -s -p1 -d "$SRC" < "$FIX"; then
+            patch -s -p1 -d "$SRC" < "$FIX"
+            echo "PATCHED: callback prototype and WTP lookup loop scope compile fix"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$FIX"; then
+            echo "PASS: compile fix already applied"
+          else
+            echo "FAIL: compile fix does not match expected peer patch output"
+            exit 1
+          fi
           test -s "$SRC/A200GPeerL2.c"
           test -s "$SRC/A200GPeerL2.h"
           grep -Fq 'SO_ATTACH_FILTER' "$SRC/ACMultiHomedSocket.c"
