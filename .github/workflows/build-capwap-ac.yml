@@ -536,6 +536,30 @@ jobs:
           bash "$SRC/tests/test_capwap_install_permissions.sh"
           echo "PASS: P0 Discovery recovery, ASan/UBSan peer parser, and 0755 installer tests"
 
+      - name: apply-a200g-initial-neighbor-dead-timer-f1
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          B64="tools/a200g-run-neighbor-dead-arm-f1.patch.gz.b64"
+          PATCH="$RUNNER_TEMP/a200g-run-neighbor-dead-arm-f1.patch"
+          test "$(wc -c < "$B64")" -eq 1872
+          echo "2abd8edaaeed90ff16699095f8c436826ad6df0bba53a74c1482c599265801ee  $B64" | sha256sum -c -
+          base64 -d "$B64" | gzip -dc > "$PATCH"
+          test -s "$PATCH"
+          echo "a067239be914ac0dd5952b119fd2747ef5b95de31c12e0745e1437200dc835c1  $PATCH" | sha256sum -c -
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -s -p1 -d "$SRC" < "$PATCH"
+            echo "PATCHED: arm NeighborDead timer immediately after Change State Event Response"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+            echo "PASS: F1 Run timer arm already applied"
+          else
+            echo "FAIL: F1 timer-arm patch does not match Run135 P0 source"
+            exit 1
+          fi
+          python3 "$SRC/tests/check_a200g_run_timer_arming.py"
+          echo "PASS: F1 timer arm order and source declaration verified"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
