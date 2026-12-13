@@ -610,26 +610,10 @@ jobs:
         run: |
           set -euo pipefail
           SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          B64="tools/a200g-dual-stack-peer-identity.patch.gz.b64"
-          PATCH="$RUNNER_TEMP/a200g-dual-stack-peer-identity.patch"
-          test "$(wc -c < "$B64")" -eq 8528
-          echo "12344082663ad1c5fa59d13492ed3ab3990bdde6574b90cc4ec314ee90cb5697  $B64" | sha256sum -c -
-          base64 -d "$B64" | gzip -dc > "$PATCH"
-          test -s "$PATCH"
-          echo "9b4552042855341f95fe55a70dea44915406078e8a54e00b16af0ec15e7a7462  $PATCH" | sha256sum -c -
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
-            patch -s -p1 -d "$SRC" < "$PATCH"
-            echo "PATCHED: same-MAC logical WTP stacks are separated by source IPv4; UDP source port remains mutable"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
-            echo "PASS: dual-stack peer identity patch already applied"
-          else
-            echo "FAIL: dual-stack peer identity patch does not match the audited source; refusing partial application"
-            exit 1
-          fi
-          python3 "$SRC/tests/check_a200g_dual_stack_peer_identity.py"
+          python3 tools/apply_a200g_dual_stack_peer_identity.py "$SRC"
           sh "$SRC/tests/run_a200g_peer_l2.sh"
           python3 "$SRC/tools/check_a200g_integration.py"
-          echo "PASS: dual logical-stack identity and existing peer isolation regressions"
+          echo "PASS: same-MAC logical WTP origins separated by remote source IPv4; source UDP port remains mutable"
 
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
