@@ -90,6 +90,7 @@ struct Config {
     retry_delay: Duration,
     runtime_check_interval: Duration,
     address_check_interval: Duration,
+    factory_probe_interval: Duration,
     offline_failures: u8,
     telnet_port: u16,
     username: String,
@@ -111,6 +112,7 @@ impl Default for Config {
             retry_delay: Duration::from_secs(15),
             runtime_check_interval: Duration::from_secs(30),
             address_check_interval: Duration::from_secs(3),
+            factory_probe_interval: Duration::from_secs(60),
             offline_failures: 3,
             telnet_port: 23,
             // The previous physical-AP procedure documented admin/admin.
@@ -153,6 +155,7 @@ impl Config {
                 "retry_delay_seconds" => cfg.retry_delay = Duration::from_secs(parse_num(&value, line_no)?),
                 "runtime_check_interval_seconds" => cfg.runtime_check_interval = Duration::from_secs(parse_num(&value, line_no)?),
                 "address_check_interval_seconds" => cfg.address_check_interval = Duration::from_secs(parse_num(&value, line_no)?),
+                "factory_probe_interval_seconds" => cfg.factory_probe_interval = Duration::from_secs(parse_num(&value, line_no)?),
                 "offline_failures" => cfg.offline_failures = parse_num(&value, line_no)?,
                 "telnet_port" => cfg.telnet_port = parse_num(&value, line_no)?,
                 "username" => cfg.username = value,
@@ -171,6 +174,8 @@ impl Config {
             || cfg.runtime_check_interval < Duration::from_secs(5)
             || cfg.address_check_interval < Duration::from_secs(1)
             || cfg.address_check_interval > Duration::from_secs(60)
+            || cfg.factory_probe_interval < Duration::from_secs(15)
+            || cfg.factory_probe_interval > Duration::from_secs(600)
             || cfg.telnet_port == 0
             || cfg.management_ip_start < 3
             || cfg.management_ip_end > 254
@@ -314,6 +319,7 @@ struct ApState {
     next_retry: Option<Instant>,
     next_runtime_check: Option<Instant>,
     next_address_check: Option<Instant>,
+    next_factory_probe: Option<Instant>,
 }
 
 impl ApState {
@@ -328,6 +334,7 @@ impl ApState {
             self.next_retry = None;
             self.next_runtime_check = None;
             self.next_address_check = None;
+            // Keep the factory-probe throttle while AP2 is offline.
         }
     }
 
@@ -339,6 +346,7 @@ impl ApState {
             self.next_retry = None;
             self.next_runtime_check = None;
             self.next_address_check = None;
+            self.next_factory_probe = None;
         }
         if !self.port_open {
             log("INFO", &format!("AP management Telnet is reachable at {ip}"));
@@ -1091,14 +1099,15 @@ fn process_ap2(
         .into_iter()
         .find(|ip| tcp_port_open(*ip, cfg.telnet_port, cfg.tcp_probe_timeout));
 
-    // After AP2 was migrated to its unique address, a Configure re-application
-    // may put it back on vendor .1. If ARP no longer identifies AP2, briefly
-    // select its known factory address at L2 and verify br0's MAC before use.
-    if current_ip.is_none()
-        && state.last_ip == Some(target_ip)
-        && !state.next_retry.map_or(false, |deadline| Instant::now() < deadline)
-    {
-        let factory_ip = Ipv4Addr::new(192, 168, 122, 1);
+    // If AP2 falls back to its duplicate factory address, it may be hidden
+    // from /proc/net/arp because AP1 is the last MAC learned for .1. On startup
+    // as well as after a Configure re-application, perform one rate-limited
+    // probe of this single known address using AP2's exact MAC. This is not an
+    // address sweep. The override is temporary; failed probes restore AP1.
+    let factory_ip = Ipv4Addr::new(192, 168, 122, 1);
+    let factory_probe_due = state.next_factory_probe.map_or(true, |deadline| Instant::now() >= deadline);
+    if current_ip.is_none() && factory_probe_due {
+        state.next_factory_probe = Some(Instant::now() + cfg.factory_probe_interval);
         match arp_owner(cfg, factory_ip) {
             Ok(owner) => {
                 let allowed_owner = owner.as_deref().map_or(true, |value| {
@@ -1107,26 +1116,29 @@ fn process_ap2(
                 if allowed_owner {
                     match replace_neighbor_netlink(cfg, factory_ip, mac) {
                         Ok(()) if tcp_port_open(factory_ip, cfg.telnet_port, cfg.tcp_probe_timeout) => {
-                            match inspect_ap_br0(factory_ip, cfg) {
+                            let mut probe_cfg = cfg.clone();
+                            probe_cfg.telnet_timeout = Duration::from_secs(3);
+                            probe_cfg.tcp_probe_timeout = Duration::from_millis(400);
+                            match inspect_ap_br0(factory_ip, &probe_cfg) {
                                 Ok(output) if parse_ifconfig_mac(&output).as_deref() == Some(mac)
                                     && ifconfig_contains_ipv4(&output, factory_ip) => {
-                                    log("WARN", "AP2 disappeared from exact-MAC ARP rows; found at shared factory .1 by rtnetlink and br0 MAC verification");
+                                    log("WARN", "AP2 found at shared factory .1 using exact-MAC RTNETLINK probe; moving it to the assigned address");
                                     current_ip = Some(factory_ip);
                                 }
                                 _ => restore_ap1_neighbor(cfg),
                             }
                         }
                         Ok(()) => restore_ap1_neighbor(cfg),
-                        Err(e) => log("WARN", &format!("temporary AP2 factory-IP rtnetlink probe failed: {e}")),
+                        Err(e) => {
+                            log("WARN", &format!("temporary AP2 factory-IP rtnetlink probe failed: {e}"));
+                            restore_ap1_neighbor(cfg);
+                        }
                     }
                 } else if let Some(owner_mac) = owner {
                     log("WARN", &format!("refusing AP2 factory-IP probe because .1 maps to unexpected MAC {owner_mac}"));
                 }
             }
             Err(e) => log("WARN", &format!("cannot inspect AP2 factory-IP owner: {e}")),
-        }
-        if current_ip.is_none() {
-            state.next_retry = Some(Instant::now() + cfg.retry_delay);
         }
     }
 
@@ -1200,6 +1212,7 @@ fn run(config_path: &Path) -> io::Result<()> {
     log("INFO", &format!("AP2 {} is assigned persistent management address {ap2_ip}", AP_DEVICES[1].1));
     log("INFO", &format!("native rtnetlink neighbor interface: {}; AP interface: br0", cfg.management_interface));
     log("INFO", &format!("AP2 address reconciliation interval: {}s", cfg.address_check_interval.as_secs()));
+    log("INFO", &format!("AP2 shared .1 MAC probe interval: {}s", cfg.factory_probe_interval.as_secs()));
     log("INFO", &format!("AP2 assignment pool: 192.168.122.{}-192.168.122.{}", cfg.management_ip_start, cfg.management_ip_end));
     log("INFO", &format!("AC runtime target remains cm set_val 254 acinfo \"{ACINFO_VALUE}\"; persistent AP OID 0 and cm save are disabled"));
 
