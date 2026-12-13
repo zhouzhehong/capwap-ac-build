@@ -545,6 +545,38 @@ jobs:
           python3 tools/check_a200g_initial_neighbor_dead_timer_f1.py "$SRC"
           echo "PASS: F1 initial NeighborDead timer is armed on the shared Run transition"
 
+      - name: apply-a200g-mini-ap-dhcp-bootstrap-f2
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          B64="$RUNNER_TEMP/a200g-mini-ap-dhcp.patch.gz.b64"
+          PATCH="$RUNNER_TEMP/a200g-mini-ap-dhcp.patch"
+          cat \
+            tools/a200g-mini-ap-dhcp.patch.gz.b64.part00 \
+            tools/a200g-mini-ap-dhcp.patch.gz.b64.part01 \
+            tools/a200g-mini-ap-dhcp.patch.gz.b64.part02 \
+            tools/a200g-mini-ap-dhcp.patch.gz.b64.part03 \
+            tools/a200g-mini-ap-dhcp.patch.gz.b64.part04 \
+            > "$B64"
+          test "$(wc -c < "$B64")" -eq 17212
+          echo "ce8f33ef632002a3a188c48171b3363f5ec88f529f33ccb71c2da844521e18a0  $B64" | sha256sum -c -
+          base64 -d "$B64" | gzip -dc > "$PATCH"
+          test -s "$PATCH"
+          echo "67779923507ae2ef4e413cc77020cbefa500e6740226469a70e423f039865f58  $PATCH" | sha256sum -c -
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -s -p1 -d "$SRC" < "$PATCH"
+            echo "PATCHED: H3C Mini AP DHCP 10088/10087 bootstrap"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+            echo "PASS: Mini AP DHCP patch already applied"
+          else
+            echo "FAIL: Mini AP DHCP patch does not match the Run139 source tree"
+            exit 1
+          fi
+          sh "$SRC/tests/run_a200g_mini_ap_dhcp.sh"
+          python3 "$SRC/tools/check_a200g_mini_ap_dhcp.py"
+          echo "PASS: AP2 MAC-pinned Mini AP DHCP bootstrap regression"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
