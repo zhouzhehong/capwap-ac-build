@@ -961,7 +961,11 @@ fn ensure_ap2_management_ip(
     }
 
     let shared_factory_ip = current_ip == factory_ip;
-    replace_neighbor_netlink(cfg, current_ip, ap2_mac)?;
+    // A unique live address such as .110 already has a natural ARP mapping.
+    // Only the duplicate factory .1 needs a temporary explicit MAC selection.
+    if shared_factory_ip {
+        replace_neighbor_netlink(cfg, current_ip, ap2_mac)?;
+    }
 
     let assignment_result = (|| -> io::Result<()> {
         let mut telnet = TelnetSession::connect(current_ip, cfg)?;
@@ -1099,23 +1103,29 @@ fn process_ap2(
     {
         let factory_ip = Ipv4Addr::new(192, 168, 122, 1);
         match arp_owner(cfg, factory_ip) {
-            Ok(owner) if owner.as_deref().map_or(true, |value| value == AP_DEVICES[0].1 || value == AP_DEVICES[1].1) => {
-                match replace_neighbor_netlink(cfg, factory_ip, mac) {
-                    Ok(()) if tcp_port_open(factory_ip, cfg.telnet_port, cfg.tcp_probe_timeout) => {
-                        match inspect_ap_br0(factory_ip, cfg) {
-                            Ok(output) if parse_ifconfig_mac(&output).as_deref() == Some(mac)
-                                && ifconfig_contains_ipv4(&output, factory_ip) => {
-                                log("WARN", "AP2 disappeared from exact-MAC ARP rows; found at shared factory .1 by rtnetlink and br0 MAC verification");
-                                current_ip = Some(factory_ip);
+            Ok(owner) => {
+                let allowed_owner = owner.as_deref().map_or(true, |value| {
+                    value == AP_DEVICES[0].1 || value == AP_DEVICES[1].1
+                });
+                if allowed_owner {
+                    match replace_neighbor_netlink(cfg, factory_ip, mac) {
+                        Ok(()) if tcp_port_open(factory_ip, cfg.telnet_port, cfg.tcp_probe_timeout) => {
+                            match inspect_ap_br0(factory_ip, cfg) {
+                                Ok(output) if parse_ifconfig_mac(&output).as_deref() == Some(mac)
+                                    && ifconfig_contains_ipv4(&output, factory_ip) => {
+                                    log("WARN", "AP2 disappeared from exact-MAC ARP rows; found at shared factory .1 by rtnetlink and br0 MAC verification");
+                                    current_ip = Some(factory_ip);
+                                }
+                                _ => restore_ap1_neighbor(cfg),
                             }
-                            _ => restore_ap1_neighbor(cfg),
                         }
+                        Ok(()) => restore_ap1_neighbor(cfg),
+                        Err(e) => log("WARN", &format!("temporary AP2 factory-IP rtnetlink probe failed: {e}")),
                     }
-                    Ok(()) => restore_ap1_neighbor(cfg),
-                    Err(e) => log("WARN", &format!("temporary AP2 factory-IP rtnetlink probe failed: {e}")),
+                } else if let Some(owner_mac) = owner {
+                    log("WARN", &format!("refusing AP2 factory-IP probe because .1 maps to unexpected MAC {owner_mac}"));
                 }
             }
-            Ok(Some(owner)) => log("WARN", &format!("refusing AP2 factory-IP probe because .1 maps to unexpected MAC {owner}")),
             Err(e) => log("WARN", &format!("cannot inspect AP2 factory-IP owner: {e}")),
         }
         if current_ip.is_none() {
@@ -1369,6 +1379,7 @@ mod tests {
         assert_eq!(u16::from_ne_bytes(message[28..30].try_into().unwrap()), 8);
         assert_eq!(&message[32..36], &[192, 168, 122, 245]);
         assert_eq!(u16::from_ne_bytes(message[36..38].try_into().unwrap()), 10);
+        assert_eq!(u16::from_ne_bytes(message[38..40].try_into().unwrap()), NDA_LLADDR);
         assert_eq!(&message[40..46], &[0x10, 0x19, 0x65, 0x1f, 0xf1, 0xb0]);
     }
 
