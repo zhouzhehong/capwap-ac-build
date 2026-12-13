@@ -16,6 +16,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::os::unix::fs::PermissionsExt;
 
@@ -27,6 +28,9 @@ const AP_DEVICES: [(&str, &str); 2] = [
     ("ap1", "10:19:65:20:3d:4f"),
     ("ap2", "10:19:65:1f:f1:b0"),
 ];
+
+// FDB is an optional diagnostic hint. ARP-by-exact-MAC is the primary locator.
+static FDB_FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug)]
 struct Config {
@@ -210,19 +214,38 @@ fn parse_arp_by_target_mac(text: &str, targets: &HashSet<String>) -> HashMap<Str
     found
 }
 
+fn note_fdb_fallback(reason: &str) {
+    if !FDB_FALLBACK_LOGGED.swap(true, Ordering::Relaxed) {
+        log("WARN", &format!("optional bridge FDB unavailable ({reason}); continuing with exact-MAC ARP lookup"));
+    }
+}
+
 fn read_network_snapshot(cfg: &Config, targets: &HashSet<String>) -> io::Result<(HashSet<String>, HashMap<String, Vec<Ipv4Addr>>)> {
-    let output = Command::new(&cfg.bridge_bin)
+    // The AP management interface may be a routed VLAN (eth0.2), not a
+    // bridge port. FDB absence or an empty FDB must never block ARP discovery.
+    let fdb = match Command::new(&cfg.bridge_bin)
         .args(["fdb", "show"])
         .stdin(Stdio::null())
-        .output()?;
-    if !output.status.success() {
-        return Err(io::Error::new(
-            io::ErrorKind::Other,
-            format!("bridge fdb show failed with status {}", output.status),
-        ));
-    }
-    let fdb_text = String::from_utf8_lossy(&output.stdout);
-    let fdb = parse_fdb_macs(&fdb_text, targets);
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            let fdb_text = String::from_utf8_lossy(&output.stdout);
+            let parsed = parse_fdb_macs(&fdb_text, targets);
+            if parsed.is_empty() {
+                note_fdb_fallback("no matching AP entries (or non-bridge VLAN)");
+            }
+            parsed
+        }
+        Ok(output) => {
+            note_fdb_fallback(&format!("command exited with {}", output.status));
+            HashSet::new()
+        }
+        Err(error) => {
+            note_fdb_fallback(&error.to_string());
+            HashSet::new()
+        }
+    };
+
     let arp_text = fs::read_to_string(&cfg.arp_table)?;
     let arp = parse_arp_by_target_mac(&arp_text, targets);
     Ok((fdb, arp))
@@ -677,7 +700,11 @@ fn restore_ap1_neighbor(cfg: &Config) {
 /// AP2 is addressed by MAC, not by trusting the shared .1 ARP row:
 /// temporarily pin .1 to AP2, send the vendor-verified ifconfig operation in
 /// debugshell, restore .1 to AP1, then verify AP2 on its unique address.
-fn ensure_ap2_management_ip(cfg: &Config, target_ip: Ipv4Addr) -> io::Result<BootstrapResult> {
+fn ensure_ap2_management_ip(
+    cfg: &Config,
+    target_ip: Ipv4Addr,
+    current_ip: Ipv4Addr,
+) -> io::Result<BootstrapResult> {
     let ap2_mac = AP_DEVICES[1].1;
     let ap1_mac = AP_DEVICES[0].1;
     let factory_ip = Ipv4Addr::new(192, 168, 122, 1);
@@ -691,54 +718,79 @@ fn ensure_ap2_management_ip(cfg: &Config, target_ip: Ipv4Addr) -> io::Result<Boo
         }
     }
 
-    // First determine whether AP2 already has its assigned address (e.g. the
-    // helper restarted while the AP remained online).
-    run_ip_neigh_replace(cfg, target_ip, ap2_mac)?;
-    if tcp_port_open(target_ip, cfg.telnet_port, cfg.tcp_probe_timeout) {
-        if let Ok(output) = inspect_ap_br0(target_ip, cfg) {
-            if output.contains(&target_ip.to_string()) {
-                return Ok(BootstrapResult::AlreadyCorrect);
-            }
+    // If ARP says AP2 is already at the persistent target, verify its real
+    // br0 address before treating the saved assignment as complete.
+    if current_ip == target_ip {
+        run_ip_neigh_replace(cfg, target_ip, ap2_mac)?;
+        let output = inspect_ap_br0(target_ip, cfg)?;
+        if output.contains(&target_ip.to_string()) {
+            return Ok(BootstrapResult::AlreadyCorrect);
         }
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("AP2 was found at {target_ip}, but br0 read-back did not confirm that address: {}", output.trim()),
+        ));
     }
 
-    if let Some(owner) = arp_owner(cfg, factory_ip)? {
-        if owner != ap1_mac && owner != ap2_mac {
+    // For a unique current address such as the field-observed .110, direct
+    // Telnet to that ARP-resolved address. For the shared factory .1, allow
+    // either AP MAC in ARP and temporarily pin .1 to AP2 as before.
+    if let Some(owner) = arp_owner(cfg, current_ip)? {
+        if current_ip == factory_ip {
+            if owner != ap1_mac && owner != ap2_mac {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!("factory address {factory_ip} is mapped to unexpected MAC {owner}; refusing to redirect it"),
+                ));
+            }
+        } else if owner != ap2_mac {
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
-                format!("factory address {factory_ip} is mapped to unexpected MAC {owner}; refusing to redirect it"),
+                format!("AP2 current address {current_ip} is mapped to unexpected MAC {owner}"),
             ));
         }
     }
 
-    // The shared factory IP can appear in ARP for only one AP. Override the
-    // neighbor entry with AP2's fixed MAC so the Telnet session reaches AP2.
-    run_ip_neigh_replace(cfg, factory_ip, ap2_mac)?;
+    let shared_factory_ip = current_ip == factory_ip;
+    run_ip_neigh_replace(cfg, current_ip, ap2_mac)?;
+
     let assignment_result = (|| -> io::Result<()> {
-        let mut telnet = TelnetSession::connect(factory_ip, cfg)?;
+        let mut telnet = TelnetSession::connect(current_ip, cfg)?;
         telnet.login(cfg)?;
         telnet.enter_debug_shell(cfg.telnet_timeout)?;
         let current = telnet.command("ifconfig br0", cfg.telnet_timeout)?;
+
         if current.contains(&target_ip.to_string()) {
             return Ok(());
         }
-        if !current.contains(&factory_ip.to_string()) {
+        if !current.contains(&current_ip.to_string()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("AP2 br0 has an unexpected address; refusing to overwrite it: {}", current.trim()),
+                format!(
+                    "AP2 was reached through {current_ip}, but br0 reports neither its current nor target address; refusing to overwrite it: {}",
+                    current.trim()
+                ),
             ));
         }
+
         let command = format!("ifconfig br0 {target_ip} up");
-        log("INFO", &format!("AP2 ({ap2_mac}): submitting runtime management-IP change to {target_ip}"));
+        log(
+            "INFO",
+            &format!("AP2 ({ap2_mac}): changing live br0 address from {current_ip} to {target_ip}"),
+        );
         // Changing br0's address tears down this Telnet route. Do not wait for
         // a prompt that may never arrive after the address is replaced.
         telnet.send_line(&command)?;
         Ok(())
     })();
 
-    // Never leave the shared .1 neighbor entry pointing at AP2. AP1 owns .1
-    // and must remain reachable without changing its address or CAPWAP state.
-    let restore_result = run_ip_neigh_replace(cfg, factory_ip, ap1_mac);
+    // Restore .1 to AP1 only when it was the shared address used to reach AP2.
+    // A unique ARP-resolved current address (e.g. .110) does not affect AP1.
+    let restore_result = if shared_factory_ip {
+        run_ip_neigh_replace(cfg, factory_ip, ap1_mac)
+    } else {
+        Ok(())
+    };
     assignment_result?;
     restore_result?;
 
@@ -795,20 +847,36 @@ fn process_ap1(cfg: &Config, arp: &HashMap<String, Vec<Ipv4Addr>>, state: &mut A
     }
 }
 
-fn process_ap2(cfg: &Config, target_ip: Ipv4Addr, fdb: &HashSet<String>, state: &mut ApState) {
+fn process_ap2(
+    cfg: &Config,
+    target_ip: Ipv4Addr,
+    arp: &HashMap<String, Vec<Ipv4Addr>>,
+    state: &mut ApState,
+) {
     let label = AP_DEVICES[1].0;
     let mac = AP_DEVICES[1].1;
-    if !fdb.contains(mac) {
+
+    // ARP's exact MAC->IP mapping is the primary locator. FDB is optional
+    // because the management path can be a standalone routed VLAN.
+    let mut candidates = candidate_ips(mac, arp);
+    candidates.sort_by_key(|ip| {
+        if *ip == target_ip {
+            0
+        } else if *ip == Ipv4Addr::new(192, 168, 122, 1) {
+            1
+        } else {
+            2
+        }
+    });
+    let Some(current_ip) = candidates
+        .into_iter()
+        .find(|ip| tcp_port_open(*ip, cfg.telnet_port, cfg.tcp_probe_timeout))
+    else {
         state.mark_port_closed(cfg.offline_failures);
         return;
-    }
+    };
 
-    if !tcp_port_open(target_ip, cfg.telnet_port, cfg.tcp_probe_timeout) {
-        state.mark_port_closed(cfg.offline_failures);
-    } else {
-        state.mark_port_open(target_ip);
-    }
-
+    state.mark_port_open(current_ip);
     let now = Instant::now();
     if state.next_retry.map_or(false, |deadline| now < deadline)
         || (state.bootstrapped && state.next_runtime_check.map_or(false, |deadline| now < deadline))
@@ -816,7 +884,7 @@ fn process_ap2(cfg: &Config, target_ip: Ipv4Addr, fdb: &HashSet<String>, state: 
         return;
     }
 
-    match ensure_ap2_management_ip(cfg, target_ip) {
+    match ensure_ap2_management_ip(cfg, target_ip, current_ip) {
         Ok(ip_result) => {
             match ensure_runtime_acinfo(target_ip, cfg) {
                 Ok(_) => {
@@ -866,7 +934,7 @@ fn run(config_path: &Path) -> io::Result<()> {
             Ok((fdb, arp)) => {
                 // Migrate AP2 first; it is always selected by its exact MAC
                 // while both units still report the same factory IPv4 address.
-                process_ap2(&cfg, ap2_ip, &fdb, &mut ap2_state);
+                process_ap2(&cfg, ap2_ip, &arp, &mut ap2_state);
                 // Restore .1 to AP1 so its existing CAPWAP session and
                 // management path are never redirected to AP2.
                 if fdb.contains(AP_DEVICES[0].1) {
@@ -941,6 +1009,38 @@ mod tests {
         assert_eq!(arp.len(), 2);
         assert_eq!(arp.get("10:19:65:20:3d:4f").unwrap(), &vec![Ipv4Addr::new(192, 168, 122, 11)]);
         assert_eq!(arp.get("10:19:65:1f:f1:b0").unwrap(), &vec![Ipv4Addr::new(192, 168, 122, 12)]);
+    }
+
+    #[test]
+    fn arp_snapshot_finds_ap2_when_bridge_binary_is_missing() {
+        let unique = format!(
+            "a200g-ap-reconnectd-arp-only-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        fs::create_dir_all(&dir).unwrap();
+        let arp_path = dir.join("arp");
+        fs::write(
+            &arp_path,
+            "IP address HW type Flags HW address Mask Device\n192.168.122.110 0x1 0x2 10:19:65:1f:f1:b0 * eth0.2\n",
+        )
+        .unwrap();
+
+        let cfg = Config {
+            bridge_bin: dir.join("bridge-does-not-exist"),
+            arp_table: arp_path,
+            ..Config::default()
+        };
+        let targets = target_macs();
+        let (fdb, arp) = read_network_snapshot(&cfg, &targets).unwrap();
+
+        assert!(fdb.is_empty());
+        assert_eq!(
+            candidate_ips(AP_DEVICES[1].1, &arp),
+            vec![Ipv4Addr::new(192, 168, 122, 110)]
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
