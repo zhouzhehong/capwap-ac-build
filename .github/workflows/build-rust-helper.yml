@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - feature/a200g-dual-ap-management
 
 jobs:
   build-rust-helper:
@@ -21,6 +22,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential zstd wget ca-certificates
 
+      - name: cargo-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cd a200g-ap-reconnectd
+          cargo test
+          cd ..
+          python3 a200g-ap-reconnectd/tests/source_safety_checks.py
       - name: build-helper
         shell: bash
         run: |
