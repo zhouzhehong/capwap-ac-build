@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Verify timer arm order and failure handling for every AC Run transition."""
 from pathlib import Path
-import re
 import sys
 
 if len(sys.argv) != 2:
@@ -30,6 +29,6 @@ if "failed to arm initial NeighborDead timer" not in body or "CWCloseThread();" 
     raise SystemExit("FAIL: timer creation failure must request worker-owned close")
 if "CWBool CWStartNeighborDeadTimer(int WTPIndex);" not in header:
     raise SystemExit("FAIL: shared timer declaration missing")
-if re.search(r"/\\*\\s*if\\s*\\(!CWErr\\(CWACRequestTimer\\(gCWNeighborDeadInterval", body):
+if "/*if(!CWErr(CWACRequestTimer(gCWNeighborDeadInterval" in body:
     raise SystemExit("FAIL: obsolete commented-out NeighborDead timer block remains")
 print("PASS: Change State Response send -> NeighborDead timer arm -> RUN transition")
