@@ -396,10 +396,16 @@ jobs:
         run: |
           set -euo pipefail
           SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          PATCH="tools/a200g-type65009-noop-suppression.patch"
-          echo "Type 65009 no-op repair patch SHA-256:"
+          PATCH_B64="tools/a200g-type65009-noop-suppression.patch.gz.b64"
+          PATCH="$RUNNER_TEMP/a200g-type65009-noop-suppression.patch"
+          echo "Compressed Type 65009 no-op repair patch SHA-256:"
+          sha256sum "$PATCH_B64"
+          echo "99e1fe590e52a05806043990972f98b02444b743a853ce328fc39b3f57bd6031  $PATCH_B64" | sha256sum -c -
+          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH"
+          test -s "$PATCH"
+          echo "Expanded Type 65009 repair patch SHA-256:"
           sha256sum "$PATCH"
-          echo "d3c097bb7b355a96f3933ca4b11038f34bfd424dca8240a027e78801f5a4621e  $PATCH" | sha256sum -c -
+          echo "ee13d5a8c1e853ed6b66121e80ef2b912bb82270ac3e5d281901465f8ff25c01  $PATCH" | sha256sum -c -
           if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
             patch -s -p1 -d "$SRC" < "$PATCH"
             echo "PATCHED: Type 65009 accepted-peer suppression now completes as no-op"
@@ -412,6 +418,8 @@ jobs:
           grep -Fq 'CW_RTK_SEND_SUPPRESSED = 2' "$SRC/ACRtkVendor.h"
           grep -Fq 'return CW_RTK_SEND_SUPPRESSED;' "$SRC/ACRtkVendor.c"
           grep -Fq 'A200G: Type 65009 command completed as an idempotent no-op; no packet sent' "$SRC/ACMainLoop.c"
+          grep -Fq 'if(sendResult == CW_RTK_SEND_SENT)' "$SRC/ACMainLoop.c"
+          ! grep -Eq 'bResult[[:space:]]*=[[:space:]]*CWRtkSendConfigUpdate\\(i\\)' "$SRC/ACMainLoop.c"
           python3 "$SRC/tools/check_a200g_integration.py"
           echo "PASS: Type 65009 suppression no-op patch and regression checks"
 
