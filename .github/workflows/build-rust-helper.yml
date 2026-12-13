@@ -78,6 +78,9 @@ jobs:
           cp a200g-ap-reconnectd/tests/source_safety_checks.py "$PKGROOT/source/tests/source_safety_checks.py"
           cp a200g-ap-reconnectd/Cargo.toml "$PKGROOT/source/Cargo.toml"
           cp a200g-ap-reconnectd/Makefile "$PKGROOT/source/Makefile"
+          cp a200g-ap-reconnectd/README.md "$PKGROOT/source/README.md"
+          cp -a a200g-ap-reconnectd/config "$PKGROOT/source/config"
+          cp -a a200g-ap-reconnectd/files "$PKGROOT/source/files"
           chmod 0755 "$PKGROOT/scripts/install.sh" "$PKGROOT/scripts/rollback.sh" "$PKGROOT/etc/init.d/a200g-ap-reconnectd"
           cat > "$PKGROOT/BUILD_INFO.txt" <<EOF
           Repository: zhouzhehong/capwap-ac-build
