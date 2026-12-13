@@ -862,15 +862,12 @@ fn inspect_ap_br0(ip: Ipv4Addr, cfg: &Config) -> io::Result<String> {
 }
 
 fn parse_ifconfig_mac(output: &str) -> Option<String> {
-    for token in output.split_whitespace() {
-        let candidate = token.trim_matches(|ch: char| {
-            !ch.is_ascii_hexdigit() && ch != ':' && ch != '-'
-        });
-        if let Some(mac) = normalize_mac(candidate) {
-            return Some(mac);
-        }
-    }
-    None
+    // BusyBox ifconfig commonly prints "HWaddr aa:bb:cc:dd:ee:ff";
+    // delimit on non-MAC characters so trailing ANSI/punctuation/newlines
+    // cannot become part of the candidate token.
+    output
+        .split(|ch: char| !ch.is_ascii_hexdigit() && ch != ':' && ch != '-')
+        .find_map(normalize_mac)
 }
 
 fn ifconfig_contains_ipv4(output: &str, expected: Ipv4Addr) -> bool {
