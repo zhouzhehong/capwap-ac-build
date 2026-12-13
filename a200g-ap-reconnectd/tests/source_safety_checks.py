@@ -29,6 +29,7 @@ checks = {
     "no external ip neigh command dependency remains": "run_ip_neigh_replace" not in src and 'Command::new(&cfg.ip_bin)' not in src,
     "legacy ip_bin key is accepted but ignored": '"ip_bin" => {}' in src and "ip_bin =" not in config,
     "AP2 is MAC-verified before br0 address write": "parse_ifconfig_mac(&current)" in ap2_fn and "actual == ap2_mac" in ap2_fn,
+    "BusyBox ifconfig MAC parser splits non-MAC delimiters": ".split(|ch: char| !ch.is_ascii_hexdigit() && ch != ':' && ch != '-')" in src,
     "exact IPv4 parser avoids prefix false matches": "ifconfig_contains_ipv4" in src and "token.parse::<Ipv4Addr>()" in src,
     "duplicate factory .1 is selected through exact AP2 MAC": "replace_neighbor_netlink(cfg, current_ip, ap2_mac)" in ap2_fn and "if shared_factory_ip" in ap2_fn,
     "unique .110 path uses no static neighbor replacement": "if shared_factory_ip" in ap2_fn and "replace_neighbor_netlink(cfg, current_ip, ap2_mac)" in ap2_fn,
