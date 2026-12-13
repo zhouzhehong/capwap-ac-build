@@ -24,7 +24,7 @@ checks = {
     "resolves only exact fixed AP MACs": "targets.contains(&mac)" in src,
     "AP1 management address is never changed": "ifconfig br0" not in ap1_fn and "send_line(&command)" not in ap1_fn,
     "AP2 uses vendor br0 live-address command": 'format!("ifconfig br0 {target_ip} up")' in ap2_fn,
-    "AP2 current IP is pinned to its exact MAC": "run_ip_neigh_replace(cfg, current_ip, ap2_mac)" in ap2_fn,
+    "shared factory .1 is temporarily pinned to AP2 MAC": "if shared_factory_ip" in ap2_fn and "run_ip_neigh_replace(cfg, factory_ip, ap2_mac)" in ap2_fn,
     "AP1 .1 neighbor is restored after AP2 operation": "run_ip_neigh_replace(cfg, factory_ip, ap1_mac)" in ap2_fn,
     "AP2 address assignment is persisted on AC": "persist_assignment(&cfg.assignment_file, ip)" in src,
     "AP2 pool excludes .1 and .2": "candidate != Ipv4Addr::new(192, 168, 122, 1)" in src and "candidate != Ipv4Addr::new(192, 168, 122, 2)" in src,
