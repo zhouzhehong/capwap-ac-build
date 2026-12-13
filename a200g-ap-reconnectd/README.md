@@ -1,115 +1,77 @@
-# A200G AP Runtime Reconnect Manager (Rust)
+# A200G Dual-AP Management Manager (Rust)
 
-This is a separate OpenWrt helper. It deliberately does **not** modify or restart
-`capwap-ac`; the existing AC, Echo, heartbeat, Discovery/Join/Configure state
-machine and session code remain untouched.
+This is a separate OpenWrt helper. It does **not** change, restart, replace, or reconfigure DHCP, and it does not modify or restart `capwap-ac`. The CAPWAP C sources, AC session state machine, Echo/heartbeat handlers, AP firmware and AP persistent configuration remain untouched.
 
-## Exact behavior
+## Device identity and address plan
 
-It watches only these two AP identities:
+The helper watches only the two fixed MAC addresses:
 
-- AP 1: `10:19:65:1F:F1:80`
-- AP 2: `10:19:65:20:3D:4F`
+- AP1: `10:19:65:1F:F1:80` — retains the existing factory management address `192.168.122.1`.
+- AP2: `10:19:65:20:3D:4F` — receives one randomized, persistent address from the configured `192.168.122.240–250` pool.
 
-Every second it reads Linux bridge FDB entries (`bridge fdb show`) and the
-kernel ARP table (`/proc/net/arp`). It matches those two MAC addresses exactly,
-obtains only their current IPv4 address(es) from exact MAC rows in the kernel
-ARP table, and probes TCP/23 only on those addresses. It will not use a stale
-remembered IP if the MAC-to-IP mapping disappears. It does not perform ping
-sweeps, subnet scans, or arbitrary IP probing.
+AP1 is deliberately not sent an IP-change command. This preserves the already-working first AP and its current management/CAPWAP path. AP2 is the only AP whose management address is changed. The allocation is stored on the AC in `/etc/a200g-ap-reconnectd.ap2-ip`; it is stable across AC daemon restarts. The original AP boot script restores `br0` to `192.168.122.1` on AP reboot, so the helper repeats AP2's same assignment when that AP returns.
 
-When a matching AP's Telnet service becomes reachable, the daemon logs in,
-executes `debugshell`, waits for the underlying Unix-shell prompt, and only then
-runs the CMO commands. The ordinary H3C CLI prompt is not accepted as proof
-that `debugshell` has been entered.
+The default pool must be reserved for AP management and kept outside DHCP dynamic/static allocations. The helper does not inspect, edit, restart or replace DHCP. Change the pool in the root-only configuration only after confirming it is unused in the management VLAN.
+
+## How MAC targeting works when both APs initially use .1
+
+An IP-to-MAC ARP row alone cannot reliably distinguish two devices that claim the same IPv4 address. The helper therefore:
+
+1. Reads bridge FDB and ARP tables and recognizes only the two exact MAC addresses. It never scans an IP subnet.
+2. Uses `ip neigh replace 192.168.122.1 lladdr 10:19:65:20:3d:4f dev eth0.2 nud permanent` to direct the temporary Telnet connection to AP2's exact MAC.
+3. Enters the AP's `debugshell`, checks `ifconfig br0`, and only when the responding AP shows the factory address sends `ifconfig br0 <assigned-IP> up`.
+4. Immediately restores the `.1` neighbor entry to AP1's fixed MAC. It then verifies AP2 by connecting to its assigned address and checking `ifconfig br0` again.
+5. Refuses the change if the configured target IP or factory IP is already mapped to an unexpected MAC, if the AP reports an unexpected `br0` address, or if MAC-directed neighbor setup fails.
+
+The AP command is grounded in the original A200G V100R005 `/etc/rc` startup script, which itself brings up the management bridge with `ifconfig br0 192.168.122.1 up`. The helper changes only the live interface address; the AP firmware/startup files and persistent CMO are not modified. On reboot, the vendor boot script returns to .1 and the manager reapplies AP2's saved address.
+
+## Runtime AC discovery setting
+
+After AP management reachability is verified, the helper preserves the previous runtime CMO bootstrap:
 
 ```sh
 debugshell
 cm get_val 254 acinfo
-```
-
-If the output already contains `1;192.168.122.2;`, it does nothing. Otherwise
-it runs exactly:
-
-```sh
 cm set_val 254 acinfo "1;192.168.122.2;"
 cm get_val 254 acinfo
 ```
 
-All three `cm` commands run inside the same debugshell session. If entering
-`debugshell` fails or its Unix-shell prompt is not observed, the daemon does
-not issue any OID command and retries later.
+It writes only volatile OID 254 when the value is absent or incorrect. It never writes OID 0 and never runs `cm save`.
 
-It marks the AP handled only after the read-back is correct. Failures retry
-once per configured retry interval. While the AP remains online it performs a
-read-only runtime-value check every 30 seconds; this catches the documented
-case where the AC restarts and the AP clears runtime OID 254 without restarting
-its Telnet service. It writes only if the value is empty/incorrect. A detected
-Telnet outage resets that AP's state, so the next boot is handled again. The two
-APs have independent state.
+## Configuration
 
-**Safety restrictions:**
+`config/a200g-ap-reconnectd.conf` is installed root-readable only. Important fields:
 
-- OID 254 only (runtime CMO).
-- Never writes OID 0.
-- Never runs `cm save`.
-- Never starts/stops/restarts the AC process.
-- Never changes AP IP, bridge, gateway, radio, or WLAN configuration.
+- `management_interface`: AC-side L3 interface for the AP management subnet; defaults to `eth0.2`.
+- `management_ip_start/end`: reserved randomized pool; defaults to octets 240–250.
+- `assignment_file`: persistent helper-side AP2 address mapping on the AC.
+- `ip_bin`: iproute2 binary used only for MAC-specific neighbor entries.
 
-## Files
-
-- `src/main.rs`: standard-library-only Rust daemon; no external Cargo crates.
-- `config/a200g-ap-reconnectd.conf`: root-only runtime configuration.
-- `files/etc/init.d/a200g-ap-reconnectd`: OpenWrt `procd` service.
-- `Makefile`: host tests/build and MIPS target build entry points.
+Telnet credentials remain in plaintext in the root-only config. Keep TCP/23 restricted to the AP management network.
 
 ## Build
-
-Host:
 
 ```sh
 cargo test
 cargo build --release
 ```
 
-OpenWrt MT7628 / MIPS little-endian target (requires a Rust standard library
-for `mipsel-unknown-linux-musl` and the matching OpenWrt SDK linker):
+MIPS target build requires the matching ImmortalWrt SDK linker and Rust standard library:
 
 ```sh
 CROSS_COMPILE=mipsel-openwrt-linux-musl- make target
 ```
 
-## Install (after a successful target build and staging validation)
-
-Install the binary and config to a test/staging location first. For a final
-service installation, ensure the AP credentials are correct and protect the
-config file (`chmod 600`) because Telnet credentials are stored in plaintext.
-Then install:
-
-```sh
-install -m 0755 target/mipsel-unknown-linux-musl/release/a200g-ap-reconnectd /usr/sbin/a200g-ap-reconnectd
-install -m 0600 config/a200g-ap-reconnectd.conf /etc/a200g-ap-reconnectd.conf
-install -m 0755 files/etc/init.d/a200g-ap-reconnectd /etc/init.d/a200g-ap-reconnectd
-/etc/init.d/a200g-ap-reconnectd enable
-/etc/init.d/a200g-ap-reconnectd start
-```
-
-The helper needs `/usr/sbin/bridge`, access to `/proc/net/arp`, TCP reachability
-to AP management port 23, and the documented AP Telnet credentials. Keep
-Telnet restricted to the AP management LAN; Telnet is plaintext.
-
 ## Staging acceptance
 
-1. Verify `bridge fdb show` displays each target MAC when that AP is connected.
-2. Verify `/proc/net/arp` maps that same MAC to the AP's current management IPv4.
-3. Verify TCP/23 becomes reachable after the AP finishes booting.
-4. With AP runtime OID 254 empty, start this helper and confirm a single
-   `cm set_val 254 acinfo "1;192.168.122.2;"` plus successful read-back.
-5. With OID 254 already correct, restart the helper and confirm no `set_val`.
-6. Power-cycle each AP separately; confirm only that AP is handled, the other
-   AP's CAPWAP session is unaffected, and the AC PID never changes.
-7. Confirm AC log/PCAP shows Discovery -> Join -> Configure after the command.
-8. Confirm no OID 0 write and no `cm save` in the Telnet session/log.
+1. Confirm the configured management interface is the AC interface that reaches `192.168.122.0/24`.
+2. Confirm both target MACs appear in `bridge fdb show` when online.
+3. With both APs at .1, validate that MAC-directed `ip neigh replace` sends Telnet to AP2, not AP1.
+4. Confirm AP2's `ifconfig br0` initially reports .1, then reports its assigned .240–250 address after the command.
+5. Confirm the .1 neighbor is restored to AP1's MAC and AP1's IP/session remains untouched.
+6. Confirm AP2's saved address is reused after helper restart and AP reboot.
+7. Confirm no DHCP config/process is modified and AC PID/session state is not intentionally restarted.
+8. Confirm Discovery -> Join -> Configure after AP2's address change using AC logs/PCAP.
+9. Confirm AP2's runtime OID 254 read-back; confirm OID 0 and `cm save` are never used.
 
-The manager does not infer CAPWAP success from successful Telnet writes. The AP
-must still be verified on the AC packet capture and session log.
+**Validation boundary:** source changes and host/unit tests do not prove the router's neighbor manipulation or AP Telnet/IP transition. The real AP staging test must verify the MAC-directed .1 connection, AP2's address read-back, AP1 session continuity, and subsequent CAPWAP re-join before deployment.
