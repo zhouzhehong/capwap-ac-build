@@ -752,7 +752,12 @@ fn ensure_ap2_management_ip(
     }
 
     let shared_factory_ip = current_ip == factory_ip;
-    run_ip_neigh_replace(cfg, current_ip, ap2_mac)?;
+    if shared_factory_ip {
+        // Only the duplicate factory .1 requires a temporary MAC-specific
+        // neighbor override. A unique ARP-resolved IP such as .110 is used
+        // directly so we do not leave a stale permanent entry behind.
+        run_ip_neigh_replace(cfg, factory_ip, ap2_mac)?;
+    }
 
     let assignment_result = (|| -> io::Result<()> {
         let mut telnet = TelnetSession::connect(current_ip, cfg)?;
