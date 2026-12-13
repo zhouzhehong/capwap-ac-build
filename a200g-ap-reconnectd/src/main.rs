@@ -1368,6 +1368,18 @@ mod tests {
     }
 
     #[test]
+    fn config_parses_factory_probe_interval() {
+        let path = std::env::temp_dir().join(format!(
+            "a200g-ap-reconnectd-test-config-{}",
+            std::process::id()
+        ));
+        fs::write(&path, "factory_probe_interval_seconds = 90\\n").unwrap();
+        let cfg = Config::load(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(cfg.factory_probe_interval, Duration::from_secs(90));
+    }
+
+    #[test]
     fn rtnetlink_neighbor_message_has_expected_header_and_attributes() {
         let message = build_neighbor_message(
             Ipv4Addr::new(192, 168, 122, 245),
