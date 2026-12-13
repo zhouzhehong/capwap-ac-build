@@ -437,6 +437,16 @@ jobs:
             tools/a200g-same-ip-mac-l2.patch.gz.b64.01x2 \
             tools/a200g-same-ip-mac-l2.patch.gz.b64.01x3 \
             tools/a200g-same-ip-mac-l2.patch.gz.b64.01x4 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x5 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x6 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x7 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x8 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x9 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.02x0 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.02x1 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.02x2 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.02x3 \
+            tools/a200g-same-ip-mac-l2.patch.gz.b64.02x4 \
             tools/a200g-same-ip-mac-l2.patch.gz.b64.02 \
             tools/a200g-same-ip-mac-l2.patch.gz.b64.03 \
             > "$B64"
