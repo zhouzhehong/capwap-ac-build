@@ -466,10 +466,10 @@ jobs:
           fi
           FIX_B64="tools/a200g-same-ip-mac-l2-compile-fix.patch.gz.b64"
           FIX="$RUNNER_TEMP/a200g-same-ip-mac-l2-compile-fix.patch"
-          echo "5768a1128ef23478c4d40f37335945aaa57691397c2ebfb19d7439569e33bca8  $FIX_B64" | sha256sum -c -
+          echo "50bca0f39485a3a4456c617e27f776173b002c2cddbfa89abe96d99c6d1082f9  $FIX_B64" | sha256sum -c -
           base64 -d "$FIX_B64" | gzip -dc > "$FIX"
           test -s "$FIX"
-          echo "50b942fcbfc414760318a346fc59ed0fcab4c7e03444d1ea1df96ba86e789313  $FIX" | sha256sum -c -
+          echo "d34b15948cfdddcc84fb0c81ead2892b5071742be3017608084780286fefbf19  $FIX" | sha256sum -c -
           if patch --dry-run -s -p1 -d "$SRC" < "$FIX"; then
             patch -s -p1 -d "$SRC" < "$FIX"
             echo "PATCHED: callback prototype and WTP lookup loop scope compile fix"
