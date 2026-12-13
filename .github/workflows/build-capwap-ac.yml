@@ -545,14 +545,6 @@ jobs:
           python3 tools/check_a200g_initial_neighbor_dead_timer_f1.py "$SRC"
           echo "PASS: F1 initial NeighborDead timer is armed on the shared Run transition"
 
-      - name: upload-f2-prepatch-diagnostic-source
-        uses: actions/upload-artifact@v4
-        with:
-          name: capwap-run145-pre-f2-source
-          path: .capwap-run51-source/
-          include-hidden-files: true
-          if-no-files-found: error
-
       - name: apply-a200g-mini-ap-dhcp-bootstrap-f2
         shell: bash
         run: |
@@ -566,12 +558,13 @@ jobs:
             tools/a200g-mini-ap-dhcp.patch.gz.b64.part02 \
             tools/a200g-mini-ap-dhcp.patch.gz.b64.part03 \
             tools/a200g-mini-ap-dhcp.patch.gz.b64.part04 \
+            tools/a200g-mini-ap-dhcp.patch.gz.b64.part05 \
             > "$B64"
-          test "$(wc -c < "$B64")" -eq 17212
-          echo "ce8f33ef632002a3a188c48171b3363f5ec88f529f33ccb71c2da844521e18a0  $B64" | sha256sum -c -
+          test "$(wc -c < "$B64")" -eq 17828
+          echo "b840928ce88ad198f716b0e348385bb9403e47e22358995fcd05e0f5dc3a23c0  $B64" | sha256sum -c -
           base64 -d "$B64" | gzip -dc > "$PATCH"
           test -s "$PATCH"
-          echo "67779923507ae2ef4e413cc77020cbefa500e6740226469a70e423f039865f58  $PATCH" | sha256sum -c -
+          echo "749814a8ed5dd6c691a193b6418ed893632915a5edd78cb09103018d6cd08cbe  $PATCH" | sha256sum -c -
           if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
             patch -s -p1 -d "$SRC" < "$PATCH"
             echo "PATCHED: H3C Mini AP DHCP 10088/10087 bootstrap"
@@ -583,6 +576,7 @@ jobs:
           fi
           sh "$SRC/tests/run_a200g_mini_ap_dhcp.sh"
           python3 "$SRC/tools/check_a200g_mini_ap_dhcp.py"
+          python3 "$SRC/tests/check_a200g_bootstrap_integration.py"
           echo "PASS: AP2 MAC-pinned Mini AP DHCP bootstrap regression"
 
       - name: audit-configure-heap-fix-and-regressions
