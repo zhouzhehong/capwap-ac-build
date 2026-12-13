@@ -12,9 +12,9 @@ ap1_fn = src.split("fn process_ap1", 1)[1].split("fn process_ap2", 1)[0]
 ap2_fn = src.split("fn ensure_ap2_management_ip", 1)[1].split("fn process_ap1", 1)[0]
 
 checks = {
-    "AP1 exact MAC": "10:19:65:1f:f1:80" in src,
-    "AP2 exact MAC": "10:19:65:20:3d:4f" in src,
-    "wrong AP1 B0 MAC excluded by regression test": "10:19:65:1f:f1:b0" in src,
+    "AP1 exact MAC": "10:19:65:20:3d:4f" in src,
+    "AP2 exact MAC": "10:19:65:1f:f1:b0" in src,
+    "previous AP1 MAC excluded from target set": "10:19:65:1f:f1:80" in src,
     "reads bridge FDB without subnet scan": '.args(["fdb", "show"])' in src,
     "reads kernel ARP table": '"/proc/net/arp"' in src or "arp_table" in src,
     "resolves only exact fixed AP MACs": "targets.contains(&mac)" in src,
