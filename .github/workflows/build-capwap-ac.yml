@@ -510,6 +510,32 @@ jobs:
           python3 "$SRC/tests/check_a200g_l2_interface_binding.py"
           echo "PASS: CAPWAP control-interface selection, alias, ifindex and source-IP checks"
 
+      - name: apply-a200g-peer-discovery-recovery-p0
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          B64="tools/a200g-peer-discovery-recovery-p0.patch.gz.b64"
+          PATCH="$RUNNER_TEMP/a200g-peer-discovery-recovery-p0.patch"
+          test "$(wc -c < "$B64")" -eq 10480
+          echo "6707f327ab2c69ab0b20231add0da036ca7bd27a4289db835cf97ef7b16d6bec  $B64" | sha256sum -c -
+          base64 -d "$B64" | gzip -dc > "$PATCH"
+          test -s "$PATCH"
+          echo "8fd8b90a62deb331bacd257fa12760460647eaa898ac214a8122238fc6ce8d87  $PATCH" | sha256sum -c -
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -s -p1 -d "$SRC" < "$PATCH"
+            echo "PATCHED: Discovery pre-demux and same-MAC stale-session recovery"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+            echo "PASS: P0 peer-discovery recovery patch already applied"
+          else
+            echo "FAIL: P0 peer-discovery patch does not match Run134 source"
+            exit 1
+          fi
+          python3 "$SRC/tests/check_a200g_peer_discovery_recovery.py"
+          bash "$SRC/tests/run_a200g_peer_l2.sh"
+          bash "$SRC/tests/test_capwap_install_permissions.sh"
+          echo "PASS: P0 Discovery recovery, ASan/UBSan peer parser, and 0755 installer tests"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
