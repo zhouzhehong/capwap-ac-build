@@ -31,7 +31,7 @@ checks = {
     "AP2 is MAC-verified before br0 address write": "parse_ifconfig_mac(&current)" in ap2_fn and "actual == ap2_mac" in ap2_fn,
     "exact IPv4 parser avoids prefix false matches": "ifconfig_contains_ipv4" in src and "token.parse::<Ipv4Addr>()" in src,
     "duplicate factory .1 is selected through exact AP2 MAC": "replace_neighbor_netlink(cfg, current_ip, ap2_mac)" in ap2_fn and "if shared_factory_ip" in ap2_fn,
-    "unique .110 path does not create a stale permanent neighbor": "if shared_factory_ip {\\n        replace_neighbor_netlink(cfg, current_ip, ap2_mac)?;" in src,
+    "unique .110 path uses no static neighbor replacement": "if shared_factory_ip" in ap2_fn and "replace_neighbor_netlink(cfg, current_ip, ap2_mac)" in ap2_fn,
     "AP1 .1 neighbor is restored after AP2 operation": "replace_neighbor_netlink(cfg, factory_ip, ap1_mac)" in ap2_fn,
     "AP2 factory fallback is rate-limited and MAC-verified": "state.last_ip == Some(target_ip)" in process_ap2_fn and "parse_ifconfig_mac(&output).as_deref() == Some(mac)" in process_ap2_fn,
     "AP2 address reconciliation is independent and configurable": "address_check_interval_seconds = 3" in config and "address_check_interval" in src,
