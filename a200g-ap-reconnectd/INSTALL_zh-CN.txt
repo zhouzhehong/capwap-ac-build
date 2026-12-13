@@ -1,0 +1,50 @@
+A200G 双 AP 管理器 — 安装说明
+
+适用设备：ImmortalWrt 25.12.2 / ramips mt76x8 / mipsel，动态加载器：
+/lib/ld-musl-mipsel-sf.so.1
+
+安装：
+1. 将 ZIP 解压到路由器 /tmp/a200g-ap-reconnectd。
+2. cd /tmp/a200g-ap-reconnectd
+3. sh scripts/install.sh
+
+安装脚本会：
+- 先停止旧管理器（如果 init 服务存在）。
+- 备份旧二进制、配置、init 脚本和 AP2 地址分配文件。
+- 安装新二进制和 init 脚本。
+- 只有配置文件不存在时才安装默认配置；已有用户名、密码和自定义设置不会覆盖。
+- 将配置权限设为 600。
+- 不会自动启动或启用服务，不会更改 DHCP、capwap-ac、AP OID 0 或执行 cm save。
+
+安装后先检查：
+cat /etc/a200g-ap-reconnectd.conf
+cat /etc/a200g-ap-reconnectd.ap2-ip
+sha256sum /usr/sbin/a200g-ap-reconnectd
+readelf -h /usr/sbin/a200g-ap-reconnectd  # 若系统提供 readelf
+
+确认 AC 管理口是 eth0.2，AP2 MAC 是 10:19:65:1f:f1:b0，AP1 MAC 是
+10:19:65:20:3d:4f。地址池 192.168.122.240–250 必须预留，不能与 DHCP 池冲突。
+
+检查完成后：
+/etc/init.d/a200g-ap-reconnectd enable
+/etc/init.d/a200g-ap-reconnectd start
+logread -f | grep a200g-ap-reconnectd
+
+重点观察：
+- helper 是否通过 RTNETLINK 成功维护邻居映射；不再调用 ip neigh add/replace。
+- AP2 是否从 .110 或共享 .1 迁移到保存的 .245。
+- ifconfig br0 返回的 HWaddr 是否确认为 AP2 的 MAC。
+- AP1 的 .1 -> AP1 MAC 映射是否在 AP2 迁移后恢复。
+- AP2 配置应用再次把 br0 改回 .1 时，helper 是否在 3 秒周期内恢复 .245。
+- 运行时 OID 254 acinfo 读回是否正确。
+
+说明：
+本版本实现 AC 侧地址自愈，不是 AP 闪存中的永久地址修复。它不修改 AP 的
+atom.txt / 持久 CMO。CAPWAP Echo / critical timer 也不在 Rust 管理器范围内；
+当前 AC C 核心的 Echo 路径需要单独审计和修复。现场必须验证后才能称为完成。
+
+回滚：
+安装时会显示备份目录。使用：
+sh scripts/rollback.sh /root/a200g-ap-reconnectd-backups/YYYYMMDD_HHMMSS
+
+回滚脚本会停止管理器并还原四个备份文件，不会自动启动服务。
