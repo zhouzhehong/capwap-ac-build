@@ -486,6 +486,30 @@ jobs:
           grep -Fq 'A200GRtkPeerGateHasKey' "$SRC/A200GRtkPeerGate.c"
           echo "PASS: L2 peer receive/filter/send and per-MAC Type 65009 gate are present"
 
+      - name: apply-a200g-l2-control-interface-recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          B64="tools/a200g-l2-interface-recovery.patch.gz.b64"
+          PATCH="$RUNNER_TEMP/a200g-l2-interface-recovery.patch"
+          test "$(wc -c < "$B64")" -eq 13584
+          echo "b31f8c7f099ff0d2003fa60c4c6ec825c1f9c4d173a69c6bc36f1caec2539de1  $B64" | sha256sum -c -
+          base64 -d "$B64" | gzip -dc > "$PATCH"
+          test -s "$PATCH"
+          echo "1a9bc82b449e750dec81702553d3be95d67de8184cf42445a3014b62e58e725d  $PATCH" | sha256sum -c -
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -s -p1 -d "$SRC" < "$PATCH"
+            echo "PATCHED: Run132 L2 listener now binds to the local CAPWAP control IPv4 interface"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+            echo "PASS: L2 control-interface recovery patch already applied"
+          else
+            echo "FAIL: L2 control-interface recovery patch does not match Run132 source"
+            exit 1
+          fi
+          python3 "$SRC/tests/check_a200g_l2_interface_binding.py"
+          echo "PASS: CAPWAP control-interface selection, alias, ifindex and source-IP checks"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
