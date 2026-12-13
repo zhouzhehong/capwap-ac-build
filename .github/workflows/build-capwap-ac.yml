@@ -545,6 +545,14 @@ jobs:
           python3 tools/check_a200g_initial_neighbor_dead_timer_f1.py "$SRC"
           echo "PASS: F1 initial NeighborDead timer is armed on the shared Run transition"
 
+      - name: upload-f2-prepatch-diagnostic-source
+        uses: actions/upload-artifact@v4
+        with:
+          name: capwap-run145-pre-f2-source
+          path: .capwap-run51-source/
+          include-hidden-files: true
+          if-no-files-found: error
+
       - name: apply-a200g-mini-ap-dhcp-bootstrap-f2
         shell: bash
         run: |
