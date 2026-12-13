@@ -37,7 +37,7 @@ checks = {
     "AP2 factory fallback is rate-limited and MAC-verified": "state.last_ip == Some(target_ip)" in process_ap2_fn and "parse_ifconfig_mac(&output).as_deref() == Some(mac)" in process_ap2_fn,
     "AP2 address reconciliation is independent and configurable": "address_check_interval_seconds = 3" in config and "address_check_interval" in src,
     "AP2 address reconciliation defaults to three seconds": "address_check_interval: Duration::from_secs(3)" in src,
-    "AP2 address check is separate from runtime OID check": "let address_due" in ap2_fn and "let runtime_due" in ap2_fn,
+    "AP2 address check is separate from runtime OID check": "let address_due" in process_ap2_fn and "let runtime_due" in process_ap2_fn,
     "AP2 address assignment is persisted on AC": "persist_assignment(&cfg.assignment_file, ip)" in src,
     "AP2 pool excludes .1 and .2": "candidate != Ipv4Addr::new(192, 168, 122, 1)" in src and "candidate != Ipv4Addr::new(192, 168, 122, 2)" in src,
     "runtime OID 254 get retained": 'cm get_val 254 acinfo' in src,
