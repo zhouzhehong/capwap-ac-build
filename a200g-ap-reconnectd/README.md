@@ -6,8 +6,8 @@ This is a separate OpenWrt helper. It does **not** change, restart, replace, or 
 
 The helper watches only the two fixed MAC addresses:
 
-- AP1: `10:19:65:1F:F1:80` — retains the existing factory management address `192.168.122.1`.
-- AP2: `10:19:65:20:3D:4F` — receives one randomized, persistent address from the configured `192.168.122.240–250` pool.
+- AP1: `10:19:65:20:3D:4F` — retains the existing factory management address `192.168.122.1`.
+- AP2: `10:19:65:1F:F1:B0` — receives one randomized, persistent address from the configured `192.168.122.240–250` pool.
 
 AP1 is deliberately not sent an IP-change command. This preserves the already-working first AP and its current management/CAPWAP path. AP2 is the only AP whose management address is changed. The allocation is stored on the AC in `/etc/a200g-ap-reconnectd.ap2-ip`; it is stable across AC daemon restarts. The original AP boot script restores `br0` to `192.168.122.1` on AP reboot, so the helper repeats AP2's same assignment when that AP returns.
 
@@ -18,7 +18,7 @@ The default pool must be reserved for AP management and kept outside DHCP dynami
 An IP-to-MAC ARP row alone cannot reliably distinguish two devices that claim the same IPv4 address. The helper therefore:
 
 1. Reads bridge FDB and ARP tables and recognizes only the two exact MAC addresses. It never scans an IP subnet.
-2. Uses `ip neigh replace 192.168.122.1 lladdr 10:19:65:20:3d:4f dev eth0.2 nud permanent` to direct the temporary Telnet connection to AP2's exact MAC.
+2. Uses `ip neigh replace 192.168.122.1 lladdr 10:19:65:1f:f1:b0 dev eth0.2 nud permanent` to direct the temporary Telnet connection to AP2's exact MAC.
 3. Enters the AP's `debugshell`, checks `ifconfig br0`, and only when the responding AP shows the factory address sends `ifconfig br0 <assigned-IP> up`.
 4. Immediately restores the `.1` neighbor entry to AP1's fixed MAC. It then verifies AP2 by connecting to its assigned address and checking `ifconfig br0` again.
 5. Refuses the change if the configured target IP or factory IP is already mapped to an unexpected MAC, if the AP reports an unexpected `br0` address, or if MAC-directed neighbor setup fails.
