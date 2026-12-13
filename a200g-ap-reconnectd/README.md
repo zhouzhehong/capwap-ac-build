@@ -11,7 +11,7 @@ The helper watches only the two fixed MAC addresses:
 
 AP1 is deliberately not sent an IP-change command. This preserves the already-working first AP and its current management/CAPWAP path. AP2 is the only AP whose management address is changed. The allocation is stored on the AC in `/etc/a200g-ap-reconnectd.ap2-ip`; it is stable across AC daemon restarts. The original AP boot script restores `br0` to `192.168.122.1` on AP reboot, so the helper repeats AP2's same assignment when that AP returns.
 
-The default pool must be reserved for AP management and kept outside DHCP dynamic/static allocations. The helper does not inspect, edit, restart or replace DHCP. Change the pool in the root-only configuration only after confirming it is unused in the management VLAN.
+The default pool must be reserved for AP management and kept outside DHCP dynamic/static allocations. The helper does not inspect, edit, restart or replace DHCP. Change the pool in the root-only configuration only after confirming it is unused in the management VLAN. The current helper allocation `.245` is read from the AC-side assignment file and is not re-randomized on each restart.
 
 ## How MAC targeting works when both APs initially use .1
 
@@ -24,7 +24,7 @@ An IP-to-MAC ARP row alone cannot reliably distinguish two devices that claim th
 5. When AP2 is still on the shared factory `.1`, the helper uses a temporary MAC-specific neighbor entry for AP2 and restores `.1` to AP1 immediately after the address command. For a unique current IP such as `.110`, AP1's `.1` mapping is not touched.
 6. Refuses the change if the configured target IP or current IP is mapped to an unexpected MAC, if AP2 reports an unexpected `br0` address, or if MAC-directed neighbor setup fails.
 
-The AP command is grounded in the original A200G V100R005 `/etc/rc` startup script, which itself brings up the management bridge with `ifconfig br0 192.168.122.1 up`. The helper changes only the live interface address; the AP firmware/startup files and persistent CMO are not modified. On reboot, the vendor boot script returns to .1 and the manager reapplies AP2's saved address.
+The AP command is grounded in the original A200G V100R005 `/etc/rc` startup script, which itself brings up the management bridge with `ifconfig br0 192.168.122.1 up`. The helper changes only the live interface address; the AP firmware/startup files and persistent CMO are not modified. On reboot, the vendor boot script may return to .1. In an ARP-only routed-VLAN topology with two devices claiming .1, automatic rediscovery after reboot depends on `/proc/net/arp` exposing the AP2 MAC for the current address. If ARP only shows AP1 for .1, this version deliberately does not guess or temporarily divert AP1's address; reboot recovery then remains unverified and needs a separate safe discovery method.
 
 ## Runtime AC discovery setting
 
@@ -65,14 +65,14 @@ CROSS_COMPILE=mipsel-openwrt-linux-musl- make target
 
 ## Staging acceptance
 
-1. Confirm the configured management interface is the AC interface that reaches `192.168.122.0/24`.
-2. Confirm both target MACs appear in `bridge fdb show` when online.
-3. With both APs at .1, validate that MAC-directed `ip neigh replace` sends Telnet to AP2, not AP1.
-4. Confirm AP2's `ifconfig br0` initially reports .1, then reports its assigned .240–250 address after the command.
-5. Confirm the .1 neighbor is restored to AP1's MAC and AP1's IP/session remains untouched.
-6. Confirm AP2's saved address is reused after helper restart and AP reboot.
-7. Confirm no DHCP config/process is modified and AC PID/session state is not intentionally restarted.
-8. Confirm Discovery -> Join -> Configure after AP2's address change using AC logs/PCAP.
-9. Confirm AP2's runtime OID 254 read-back; confirm OID 0 and `cm save` are never used.
+1. Confirm the configured management interface is the AC L3 interface that reaches `192.168.122.0/24`; it may be a standalone routed VLAN such as `eth0.2`.
+2. Confirm `/proc/net/arp` includes AP2's exact MAC. For the current field state, expect `192.168.122.110 -> 10:19:65:1f:f1:b0`. No FDB or bridge command is required for this path.
+3. Confirm AP2 Telnet is reachable at the ARP-resolved current IP (.110 in the current field state) and `ifconfig br0` reports that same IP.
+4. Confirm the helper changes AP2 from its ARP-resolved current IP to its already-persisted assignment (.245 in the current field state), then reads back the new `br0` address.
+5. Confirm AP1's `.1` neighbor mapping and existing Telnet/CAPWAP session remain untouched during the unique-IP (.110) migration.
+6. Confirm runtime OID 254 read-back; confirm OID 0 and `cm save` are never used.
+7. Confirm Discovery -> Join -> Configure after AP2's address change using AC logs/PCAP.
+8. Separately test AP2 physical reboot. If the vendor script restores .1 but ARP does not expose AP2's MAC for .1, this version will fail closed rather than divert AP1; do not claim automatic reboot recovery until the real topology passes this test.
+9. Confirm no DHCP config/process is modified and AC PID/session state is not intentionally restarted.
 
 **Validation boundary:** source changes and host/unit tests do not prove the router's neighbor manipulation or AP Telnet/IP transition. The real AP staging test must verify the MAC-directed .1 connection, AP2's address read-back, AP1 session continuity, and subsequent CAPWAP re-join before deployment.
