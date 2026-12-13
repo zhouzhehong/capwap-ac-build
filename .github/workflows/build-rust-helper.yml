@@ -20,7 +20,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential zstd wget ca-certificates
+          sudo apt-get install -y --no-install-recommends build-essential zstd wget ca-certificates zip
 
       - name: cargo-test
         shell: bash
@@ -59,6 +59,56 @@ jobs:
           sha256sum "$BIN"
           cp "$BIN" ../a200g-ap-reconnectd-mipsel
           readelf -h "$BIN" | grep -E "Class|Machine"
+
+      - name: package-full-install
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKGROOT="$RUNNER_TEMP/A200G_Dual_AP_Manager_MIPS"
+          rm -rf "$PKGROOT"
+          mkdir -p "$PKGROOT/usr/sbin" "$PKGROOT/etc" "$PKGROOT/etc/init.d" "$PKGROOT/scripts" "$PKGROOT/source/src" "$PKGROOT/source/tests"
+          cp a200g-ap-reconnectd-mipsel "$PKGROOT/usr/sbin/a200g-ap-reconnectd"
+          cp a200g-ap-reconnectd/config/a200g-ap-reconnectd.conf "$PKGROOT/etc/a200g-ap-reconnectd.conf"
+          cp a200g-ap-reconnectd/files/etc/init.d/a200g-ap-reconnectd "$PKGROOT/etc/init.d/a200g-ap-reconnectd"
+          cp a200g-ap-reconnectd/scripts/install.sh "$PKGROOT/scripts/install.sh"
+          cp a200g-ap-reconnectd/scripts/rollback.sh "$PKGROOT/scripts/rollback.sh"
+          cp a200g-ap-reconnectd/INSTALL_zh-CN.txt "$PKGROOT/INSTALL_zh-CN.txt"
+          cp a200g-ap-reconnectd/README.md "$PKGROOT/README.md"
+          cp a200g-ap-reconnectd/src/main.rs "$PKGROOT/source/src/main.rs"
+          cp a200g-ap-reconnectd/tests/source_safety_checks.py "$PKGROOT/source/tests/source_safety_checks.py"
+          cp a200g-ap-reconnectd/Cargo.toml "$PKGROOT/source/Cargo.toml"
+          cp a200g-ap-reconnectd/Makefile "$PKGROOT/source/Makefile"
+          chmod 0755 "$PKGROOT/scripts/install.sh" "$PKGROOT/scripts/rollback.sh" "$PKGROOT/etc/init.d/a200g-ap-reconnectd"
+          cat > "$PKGROOT/BUILD_INFO.txt" <<EOF
+          Repository: zhouzhehong/capwap-ac-build
+          Branch: feature/a200g-dual-ap-management
+          Commit: $GITHUB_SHA
+          Workflow run: $GITHUB_RUN_ID
+          Target: mipsel-unknown-linux-musl (ImmortalWrt 25.12.2 ramips/mt76x8)
+          ELF interpreter: /lib/ld-musl-mipsel-sf.so.1
+          AP1 MAC: 10:19:65:20:3d:4f -> 192.168.122.1
+          AP2 MAC: 10:19:65:1f:f1:b0 -> AC-side assignment 192.168.122.240-250 (current stored value .245)
+          Neighbor update: NETLINK_ROUTE / RTM_NEWNEIGH; no "ip neigh" command dependency
+          AP2 live address reconcile interval: 3 seconds
+          Shared factory-IP MAC probe interval: 60 seconds
+          Validation: host unit tests + static checks + MIPS cross-build; physical AP validation still required
+          EOF
+          (
+            cd "$PKGROOT"
+            find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          )
+          PACKAGE="A200G_Dual_AP_Manager_MIPS_${GITHUB_SHA:0:12}_FULL.zip"
+          rm -f "$PACKAGE"
+          (cd "$(dirname "$PKGROOT")" && zip -qr "$GITHUB_WORKSPACE/$PACKAGE" "$(basename "$PKGROOT")")
+          sha256sum "$PACKAGE"
+          unzip -t "$PACKAGE"
+
+      - name: upload-full-package
+        uses: actions/upload-artifact@v4
+        with:
+          name: a200g-dual-ap-manager-full-install
+          path: A200G_Dual_AP_Manager_MIPS_*_FULL.zip
+          if-no-files-found: error
 
       - name: upload-helper
         uses: actions/upload-artifact@v4
