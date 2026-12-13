@@ -579,6 +579,32 @@ jobs:
           python3 "$SRC/tests/check_a200g_bootstrap_integration.py"
           echo "PASS: AP2 MAC-pinned Mini AP DHCP bootstrap regression"
 
+      - name: apply-a200g-peer-mac-pinned-bootstrap-guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          B64="tools/a200g-peer-mac-recovery.patch.gz.b64"
+          PATCH="$RUNNER_TEMP/a200g-peer-mac-recovery.patch"
+          test "$(wc -c < "$B64")" -eq 9140
+          echo "e20ac82b9285490523c7a06c9609b50590038f5bc34e05ce067ae6dba80038e7  $B64" | sha256sum -c -
+          base64 -d "$B64" | gzip -dc > "$PATCH"
+          test -s "$PATCH"
+          echo "7c36e0b4bc8221f9ed6d663a3da9c1164d576edb77f690596bb02b8ae6995284  $PATCH" | sha256sum -c -
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -s -p1 -d "$SRC" < "$PATCH"
+            echo "PATCHED: bootstrap recovery and Echo/Run-state guards are MAC-pinned"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+            echo "PASS: MAC-pinned bootstrap recovery patch already applied"
+          else
+            echo "FAIL: MAC-pinned recovery patch does not match the audited source; refusing partial application"
+            exit 1
+          fi
+          python3 "$SRC/tools/check_a200g_mini_ap_dhcp.py"
+          python3 "$SRC/tests/check_a200g_bootstrap_integration.py"
+          bash "$SRC/tests/run_a200g_bootstrap_telnet.sh"
+          echo "PASS: AP1 MAC-scoped recovery, ARP fail-closed guard, and AP2 DHCP coexistence tests"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
