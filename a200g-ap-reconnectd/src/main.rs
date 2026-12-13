@@ -1373,7 +1373,7 @@ mod tests {
             "a200g-ap-reconnectd-test-config-{}",
             std::process::id()
         ));
-        fs::write(&path, "factory_probe_interval_seconds = 90\\n").unwrap();
+        fs::write(&path, "factory_probe_interval_seconds = 90\n").unwrap();
         let cfg = Config::load(&path).unwrap();
         fs::remove_file(&path).unwrap();
         assert_eq!(cfg.factory_probe_interval, Duration::from_secs(90));
