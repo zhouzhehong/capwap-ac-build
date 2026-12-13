@@ -615,6 +615,39 @@ jobs:
           python3 "$SRC/tools/check_a200g_integration.py"
           echo "PASS: same-MAC logical WTP origins separated by remote source IPv4; source UDP port remains mutable"
 
+      - name: apply-a200g-dual-ap-type129-repair
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          BASE="$GITHUB_WORKSPACE/tools/a200g-dual-ap-type129-repair.patch.gz.b64"
+          TRANSPORT_GZ="$RUNNER_TEMP/a200g-dual-ap-type129-repair.patch.gz"
+          PATCH="$RUNNER_TEMP/a200g-dual-ap-type129-repair.patch"
+          : > "$BASE"
+          for n in $(seq -w 0 19); do
+            cat "$GITHUB_WORKSPACE/tools/a200g-dual-ap-type129-repair.patch.gz.b64.part$n" >> "$BASE"
+          done
+          test "$(wc -c < "$BASE")" -eq 19344
+          echo "2213fd82903239d0fa93078220bf81d991d9e634ef2f73c4192c5aa2c836b723  $BASE" | sha256sum -c -
+          base64 -d "$BASE" > "$TRANSPORT_GZ"
+          echo "9b272f4d63934d6f185885ce3b13c4de117afe0394dfbafc9a3550d93185ffcb  $TRANSPORT_GZ" | sha256sum -c -
+          gzip -dc "$TRANSPORT_GZ" > "$PATCH"
+          echo "1db254f91b4af30b32023e23b092e3e9fef1ba7a2a456048d69e3749bba40d68  $PATCH" | sha256sum -c -
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -s -p1 -d "$SRC" < "$PATCH"
+            echo "PATCHED: stable AP identity + H3C Type 129/130 support"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+            echo "PASS: dual AP + Type 129 repair already applied"
+          else
+            echo "FAIL: source is neither exact Run159 baseline nor fully patched; refusing partial patch"
+            exit 1
+          fi
+          sh "$SRC/tests/run_a200g_peer_l2.sh"
+          sh "$SRC/tests/run_a200g_type129.sh"
+          python3 "$SRC/tools/check_a200g_type129_integration.py"
+          python3 "$SRC/tools/check_a200g_integration.py"
+          echo "PASS: peer identity and Type 129 parser/response guards"
+          
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
