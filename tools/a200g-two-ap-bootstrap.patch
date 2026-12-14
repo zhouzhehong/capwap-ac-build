@@ -1,0 +1,1140 @@
+diff -ruN capwap-source-head/A200GBootstrap.c capwap-source-dual-c/A200GBootstrap.c
+--- capwap-source-head/A200GBootstrap.c	2026-12-14 03:21:12.000000000 +0000
++++ capwap-source-dual-c/A200GBootstrap.c	2026-12-14 04:37:16.454915041 +0000
+@@ -23,8 +23,21 @@
+  * the worker starts. Keep the payload bounded for the shell command buffer. */
+ #define A200G_CONFIG_PASSWORD_MAX 127
+ #define A200G_CONFIG_ACINFO_MAX   127
+-static char gA200GApAddress[INET_ADDRSTRLEN];
+-static uint8_t gA200GApMac[6];
++#define A200G_BOOTSTRAP_TARGET_COUNT 2
++
++typedef struct {
++    const char *name;
++    char address[INET_ADDRSTRLEN];
++    uint8_t mac[6];
++    struct timespec lastEcho;
++    unsigned long echoSerial;
++} A200GBootstrapTarget;
++
++/* One shared implementation and one worker per fixed hardware identity. */
++static A200GBootstrapTarget gA200GTargets[A200G_BOOTSTRAP_TARGET_COUNT] = {
++    { "AP1", "", {0}, {0, 0}, 0 },
++    { "AP2", "", {0}, {0, 0}, 0 }
++};
+ static unsigned short gA200GTelnetPort;
+ static char gA200GTelnetPassword[A200G_CONFIG_PASSWORD_MAX + 1];
+ static char gA200GAcinfoValue[A200G_CONFIG_ACINFO_MAX + 1];
+@@ -68,12 +81,10 @@
+ #define TELNET_WILL 251
+ 
+ static pthread_mutex_t gA200GEchoMutex = PTHREAD_MUTEX_INITIALIZER;
+-static struct timespec gA200GLastEcho;
+-static unsigned long gA200GEchoSerial;
+ static pthread_mutex_t gA200GStateMutex = PTHREAD_MUTEX_INITIALIZER;
+ static int gA200GStop;
+ static int gA200GStarted;
+-static CWThread gA200GWorkerThread;
++static CWThread gA200GWorkerThreads[A200G_BOOTSTRAP_TARGET_COUNT];
+ 
+ #ifdef A200G_BOOTSTRAP_TESTING
+ static int gA200GTestNeighborOverride = 1;
+@@ -106,7 +117,7 @@
+  * Before sending credentials or OID 254, require the kernel's complete ARP
+  * mapping for that address to identify the configured AP MAC. If entries are
+  * missing or conflict across interfaces, fail closed. */
+-static int A200GTargetNeighborMatches(void)
++static int A200GTargetNeighborMatches(const A200GBootstrapTarget *target)
+ {
+ #ifdef A200G_BOOTSTRAP_TESTING
+     if (gA200GTestNeighborOverride >= 0)
+@@ -115,6 +126,7 @@
+     FILE *arpFile;
+     char line[256];
+     int matched = 0;
++    if (target == NULL || target->address[0] == '\0') return 0;
+     arpFile = fopen("/proc/net/arp", "r");
+     if (arpFile == NULL) return 0;
+     (void)fgets(line, sizeof(line), arpFile); /* header */
+@@ -130,7 +142,7 @@
+         if (sscanf(line, "%15s %15s %15s %31s %15s %31s",
+                    ipText, hwType, flagsText, macText, maskText, device) != 6)
+             continue;
+-        if (strcmp(ipText, gA200GApAddress) != 0) continue;
++        if (strcmp(ipText, target->address) != 0) continue;
+         flags = strtoul(flagsText, NULL, 0);
+         /* An incomplete or malformed ARP entry for the same IPv4 is not
+          * evidence that the target is reachable; fail closed. */
+@@ -139,7 +151,7 @@
+             fclose(arpFile);
+             return 0;
+         }
+-        if (memcmp(observedMac, gA200GApMac, sizeof(observedMac)) != 0) {
++        if (memcmp(observedMac, target->mac, sizeof(observedMac)) != 0) {
+             fclose(arpFile);
+             return 0;
+         }
+@@ -168,16 +180,21 @@
+     return 0;
+ }
+ 
+-static void A200GGetEchoState(unsigned long *serial, long *ageSeconds)
++static void A200GGetEchoState(const A200GBootstrapTarget *target, unsigned long *serial, long *ageSeconds)
+ {
+     struct timespec now;
+     struct timespec last;
+     unsigned long currentSerial;
+ 
+     memset(&last, 0, sizeof(last));
++    if (target == NULL) {
++        if (serial != NULL) *serial = 0;
++        if (ageSeconds != NULL) *ageSeconds = LONG_MAX;
++        return;
++    }
+     pthread_mutex_lock(&gA200GEchoMutex);
+-    last = gA200GLastEcho;
+-    currentSerial = gA200GEchoSerial;
++    last = target->lastEcho;
++    currentSerial = target->echoSerial;
+     pthread_mutex_unlock(&gA200GEchoMutex);
+ 
+     if (serial != NULL) *serial = currentSerial;
+@@ -194,10 +211,10 @@
+     }
+ }
+ 
+-static int A200GEchoHealthAllowsWrite(long *reportedAge)
++static int A200GEchoHealthAllowsWrite(const A200GBootstrapTarget *target, long *reportedAge)
+ {
+     long age = LONG_MAX;
+-    A200GGetEchoState(NULL, &age);
++    A200GGetEchoState(target, NULL, &age);
+     if (reportedAge != NULL) *reportedAge = age;
+     return age > A200G_ECHO_STALE_SECONDS;
+ }
+@@ -213,11 +230,12 @@
+     CWThreadMutexUnlock(&gWTPsMutex);
+ }
+ 
+-static int A200GIsTargetRunSessionActive(void)
++static int A200GIsTargetRunSessionActive(const A200GBootstrapTarget *target)
+ {
+     int i;
+     int active = 0;
+ 
++    if (target == NULL) return 1;
+     if (!CWThreadMutexLock(&gWTPsMutex)) {
+         /* A lock failure must fail closed: never write acinfo when session
+          * state cannot be inspected reliably. */
+@@ -232,7 +250,7 @@
+             continue;
+         peer = &gWTPs[i].peer;
+         if (peer->valid) {
+-            if (memcmp(peer->mac, gA200GApMac, sizeof(gA200GApMac)) == 0) {
++            if (memcmp(peer->mac, target->mac, sizeof(target->mac)) == 0) {
+                 active = 1;
+                 break;
+             }
+@@ -243,7 +261,7 @@
+         address = (const struct sockaddr_storage *)&gWTPs[i].address;
+         if (address->ss_family == AF_INET) {
+             const struct sockaddr_in *address4 = (const struct sockaddr_in *)address;
+-            if (address4->sin_addr.s_addr == inet_addr(gA200GApAddress)) {
++            if (address4->sin_addr.s_addr == inet_addr(target->address)) {
+                 active = 1;
+                 break;
+             }
+@@ -263,17 +281,21 @@
+     if (!CWThreadMutexLock(&gWTPsMutex)) return;
+     if (gWTPs[WTPIndex].isNotFree &&
+         gWTPs[WTPIndex].currentState == CW_ENTER_RUN &&
+-        gWTPs[WTPIndex].peer.valid &&
+-        memcmp(gWTPs[WTPIndex].peer.mac, gA200GApMac,
+-               sizeof(gA200GApMac)) == 0)
+-        isTargetRunSession = 1;
++        gWTPs[WTPIndex].peer.valid) {
++        size_t i;
++        for (i = 0; i < A200G_BOOTSTRAP_TARGET_COUNT; ++i) {
++            if (memcmp(gWTPs[WTPIndex].peer.mac, gA200GTargets[i].mac,
++                       sizeof(gA200GTargets[i].mac)) == 0) {
++                isTargetRunSession = (int)i + 1;
++                break;
++            }
++        }
++    }
+     CWThreadMutexUnlock(&gWTPsMutex);
+-    if (!isTargetRunSession) return;
+-
+-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return;
++    if (isTargetRunSession == 0 || clock_gettime(CLOCK_MONOTONIC, &now) != 0) return;
+     pthread_mutex_lock(&gA200GEchoMutex);
+-    gA200GLastEcho = now;
+-    gA200GEchoSerial++;
++    gA200GTargets[isTargetRunSession - 1].lastEcho = now;
++    gA200GTargets[isTargetRunSession - 1].echoSerial++;
+     pthread_mutex_unlock(&gA200GEchoMutex);
+ }
+ 
+@@ -360,13 +382,15 @@
+     return fd;
+ }
+ 
+-static int A200GPortIsUp(void)
++static int A200GPortIsUp(const A200GBootstrapTarget *target)
+ {
+-    int fd = A200GConnectSocket(gA200GApAddress, gA200GTelnetPort,
++    int fd;
++    if (target == NULL || target->address[0] == '\0') return 0;
++    fd = A200GConnectSocket(target->address, gA200GTelnetPort,
+                                 A200G_TELNET_CONNECT_SEC);
+     if (fd < 0) return 0;
+-    if (!A200GTargetNeighborMatches()) {
+-        CWLog("A200G bootstrap: Telnet IPv4 resolves to a different/ambiguous MAC; waiting");
++    if (!A200GTargetNeighborMatches(target)) {
++        CWLog("A200G bootstrap: %s Telnet IPv4 resolves to a different/ambiguous MAC; waiting", target->name);
+         close(fd);
+         return 0;
+     }
+@@ -533,7 +557,7 @@
+                                 output, outputCapacity, outputLength);
+ }
+ 
+-static int A200GRunTelnetBootstrap(void)
++static int A200GRunTelnetBootstrap(const A200GBootstrapTarget *target)
+ {
+     int fd;
+     A200GTelnetParser parser = {0, 0};
+@@ -543,14 +567,14 @@
+     int result = A200G_BOOTSTRAP_FAILED;
+     long echoAge = LONG_MAX;
+ 
+-    fd = A200GConnectSocket(gA200GApAddress, gA200GTelnetPort,
++    fd = A200GConnectSocket(target->address, gA200GTelnetPort,
+                             A200G_TELNET_CONNECT_SEC);
+     if (fd < 0) {
+-        CWLog("A200G bootstrap: Telnet connect failed");
++        CWLog("A200G bootstrap: %s Telnet connect failed", target->name);
+         return 0;
+     }
+-    if (!A200GTargetNeighborMatches()) {
+-        CWLog("A200G bootstrap: refusing Telnet session; shared IPv4 does not resolve to target AP MAC");
++    if (!A200GTargetNeighborMatches(target)) {
++        CWLog("A200G bootstrap: refusing %s Telnet session; IPv4 does not resolve to its target AP MAC", target->name);
+         close(fd);
+         return A200G_BOOTSTRAP_ABORTED;
+     }
+@@ -575,32 +599,32 @@
+         CWLog("A200G bootstrap: initial acinfo read failed");
+         goto done;
+     }
+-    CWLog("A200G bootstrap: runtime acinfo before write: %s", output);
++    CWLog("A200G bootstrap: %s runtime acinfo before write: %s", target->name, output);
+ 
+     /* A readback that already matches is a no-op. In particular, do not
+      * rewrite a live runtime object just because the AC process restarted. */
+     if (A200GBufferContains(output, outputLength, gA200GAcinfoValue)) {
+-        CWLog("A200G bootstrap: runtime acinfo is already correct; no write needed");
++        CWLog("A200G bootstrap: %s runtime acinfo is already correct; no write needed", target->name);
+         result = A200G_BOOTSTRAP_VERIFIED;
+         goto done;
+     }
+ 
+     /* Re-check after Telnet login/read, immediately before changing AP state.
+      * A heartbeat may have arrived while the CLI session was being opened. */
+-    if (!A200GEchoHealthAllowsWrite(&echoAge)) {
++    if (!A200GEchoHealthAllowsWrite(target, &echoAge)) {
+         CWLog("A200G bootstrap: Echo resumed during Telnet session "
+               "(age=%ld s); refusing to write acinfo", echoAge);
+         result = A200G_BOOTSTRAP_ABORTED;
+         goto done;
+     }
+-    if (A200GIsTargetRunSessionActive()) {
++    if (A200GIsTargetRunSessionActive(target)) {
+         CWLog("A200G bootstrap: target AP WTP is still in Run state; "
+               "refusing to modify acinfo");
+         result = A200G_BOOTSTRAP_ABORTED;
+         goto done;
+     }
+-    if (!A200GTargetNeighborMatches()) {
+-        CWLog("A200G bootstrap: ARP MAC changed during Telnet transaction; refusing OID 254 write");
++    if (!A200GTargetNeighborMatches(target)) {
++        CWLog("A200G bootstrap: %s ARP MAC changed during Telnet transaction; refusing OID 254 write", target->name);
+         result = A200G_BOOTSTRAP_ABORTED;
+         goto done;
+     }
+@@ -623,7 +647,7 @@
+         goto done;
+     }
+ 
+-    CWLog("A200G bootstrap: runtime acinfo verified: %s", gA200GAcinfoValue);
++    CWLog("A200G bootstrap: %s runtime acinfo verified: %s", target->name, gA200GAcinfoValue);
+     result = A200G_BOOTSTRAP_VERIFIED;
+ 
+ done:
+@@ -646,14 +670,14 @@
+            A200G_ECHO_REARM_TIMEOUT_SECONDS;
+ }
+ 
+-static int A200GWaitForApUp(unsigned int timeoutSeconds)
++static int A200GWaitForApUp(const A200GBootstrapTarget *target, unsigned int timeoutSeconds)
+ {
+     struct timespec start;
+     struct timespec now;
+ 
+     if (clock_gettime(CLOCK_MONOTONIC, &start) != 0) return 0;
+     while (!A200GIsStopping()) {
+-        if (A200GPortIsUp()) return 1;
++        if (A200GPortIsUp(target)) return 1;
+         if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+         if (A200GElapsedSeconds(&start, &now) >= (long)timeoutSeconds)
+             break;
+@@ -662,7 +686,7 @@
+     return 0;
+ }
+ 
+-static int A200GSettleAfterApUp(void)
++static int A200GSettleAfterApUp(const A200GBootstrapTarget *target)
+ {
+     struct timespec start;
+     struct timespec now;
+@@ -671,7 +695,7 @@
+     while (!A200GIsStopping()) {
+         long elapsed;
+         unsigned int sleepFor;
+-        if (!A200GPortIsUp()) return 0;
++        if (!A200GPortIsUp(target)) return 0;
+         if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+         elapsed = A200GElapsedSeconds(&start, &now);
+         if (elapsed >= A200G_AP_SETTLE_SECONDS) return 1;
+@@ -682,8 +706,9 @@
+     return 0;
+ }
+ 
+-static CW_THREAD_RETURN_TYPE A200GBootstrapWorker(void *unused)
++static CW_THREAD_RETURN_TYPE A200GBootstrapWorker(void *argument)
+ {
++    A200GBootstrapTarget *target = (A200GBootstrapTarget *)argument;
+     int deferredLogWritten = 0;
+     int waitingForEcho = 0;
+     unsigned long echoSnapshot = 0;
+@@ -691,29 +716,29 @@
+     int runStateDeferLogWritten = 0;
+     int forceAcinfoCheckAfterTelnetUp = 0;
+ 
+-    (void)unused;
+-    CWLog("A200G bootstrap: worker started; waiting for AP Telnet at %s:%d",
+-          gA200GApAddress, gA200GTelnetPort);
++    if (target == NULL) return NULL;
++    CWLog("A200G bootstrap: %s worker started; waiting for AP Telnet at %s:%d",
++          target->name, target->address, gA200GTelnetPort);
+ 
+     while (!A200GIsStopping()) {
+         /* Do not wait for an AP-down transition at AC startup. If the AP is
+          * already online, proceed immediately to its boot-settle period. */
+-        if (!A200GPortIsUp()) {
+-            CWLog("A200G bootstrap: AP Telnet is offline; waiting for it to come up");
+-            if (!A200GWaitForApUp(A200G_WAIT_AP_UP)) {
+-                CWLog("A200G bootstrap: AP Telnet not available yet; continuing to wait");
++        if (!A200GPortIsUp(target)) {
++            CWLog("A200G bootstrap: %s Telnet is offline; waiting for it to come up", target->name);
++            if (!A200GWaitForApUp(target, A200G_WAIT_AP_UP)) {
++                CWLog("A200G bootstrap: %s Telnet not available yet; continuing to wait", target->name);
+                 continue;
+             }
+-            CWLog("A200G bootstrap: AP Telnet is now reachable");
++            CWLog("A200G bootstrap: %s Telnet is now reachable", target->name);
+             forceAcinfoCheckAfterTelnetUp = 1;
+             CWLog("A200G bootstrap: Telnet recovery event queued an acinfo check");
+         } else {
+-            CWLog("A200G bootstrap: AP Telnet is already reachable");
++            CWLog("A200G bootstrap: %s Telnet is already reachable", target->name);
+         }
+ 
+-        CWLog("A200G bootstrap: waiting %d seconds for AP startup to settle",
+-              A200G_AP_SETTLE_SECONDS);
+-        if (!A200GSettleAfterApUp()) {
++        CWLog("A200G bootstrap: %s waiting %d seconds for AP startup to settle",
++              target->name, A200G_AP_SETTLE_SECONDS);
++        if (!A200GSettleAfterApUp(target)) {
+             /* The AP went down during startup. Return to the AP-online wait. */
+             continue;
+         }
+@@ -726,15 +751,15 @@
+             int abortedForEcho = 0;
+             unsigned long recoveryStartEchoSerial = 0;
+ 
+-            if (!A200GPortIsUp()) {
+-                CWLog("A200G bootstrap: AP Telnet went down; waiting for next boot");
++            if (!A200GPortIsUp(target)) {
++                CWLog("A200G bootstrap: %s Telnet went down; waiting for next boot", target->name);
+                 waitingForEcho = 0;
+                 deferredLogWritten = 0;
+                 runStateDeferLogWritten = 0;
+                 break;
+             }
+ 
+-            A200GGetEchoState(&currentEchoSerial, &echoAge);
++            A200GGetEchoState(target, &currentEchoSerial, &echoAge);
+ 
+             /* A successful transaction must not disable recovery forever.
+              * Wait for a new Echo, but after a bounded 90-second verification
+@@ -764,8 +789,8 @@
+             if (echoAge <= A200G_ECHO_STALE_SECONDS &&
+                 !forceAcinfoCheckAfterTelnetUp) {
+                 if (!deferredLogWritten) {
+-                    CWLog("A200G bootstrap: session appears healthy; last Echo age=%ld s; "
+-                          "runtime acinfo will not be changed", echoAge);
++                    CWLog("A200G bootstrap: %s session appears healthy; last Echo age=%ld s; "
++                          "runtime acinfo will not be changed", target->name, echoAge);
+                     deferredLogWritten = 1;
+                 }
+                 runStateDeferLogWritten = 0;
+@@ -776,10 +801,10 @@
+             /* A stale/missed Echo alone is not sufficient reason to touch the
+              * AP. If AC still owns an active Run-state session for this AP,
+              * leave the runtime object alone until that session exits Run. */
+-            if (A200GIsTargetRunSessionActive()) {
++            if (A200GIsTargetRunSessionActive(target)) {
+                 if (!runStateDeferLogWritten) {
+-                    CWLog("A200G bootstrap: Echo is stale but A200G WTP remains "
+-                          "in Run state; recovery write deferred");
++                    CWLog("A200G bootstrap: %s Echo is stale but WTP remains "
++                          "in Run state; recovery write deferred", target->name);
+                     runStateDeferLogWritten = 1;
+                 }
+                 A200GSleepSeconds(A200G_MONITOR_INTERVAL_SECONDS);
+@@ -789,10 +814,10 @@
+ 
+             deferredLogWritten = 0;
+             if (forceAcinfoCheckAfterTelnetUp) {
+-                CWLog("A200G bootstrap: Telnet returned after outage; checking runtime acinfo");
++                CWLog("A200G bootstrap: %s Telnet returned after outage; checking runtime acinfo", target->name);
+             } else {
+-                CWLog("A200G bootstrap: no valid Echo for %s%ld seconds; checking runtime acinfo",
+-                      echoAge == LONG_MAX ? "at least " : "",
++                CWLog("A200G bootstrap: %s no valid Echo for %s%ld seconds; checking runtime acinfo",
++                      target->name, echoAge == LONG_MAX ? "at least " : "",
+                       echoAge == LONG_MAX ? A200G_ECHO_STALE_SECONDS + 1 : echoAge);
+             }
+ 
+@@ -805,7 +830,7 @@
+                  attempt++) {
+                 int result;
+ 
+-                A200GGetEchoState(&currentEchoSerial, &echoAge);
++                A200GGetEchoState(target, &currentEchoSerial, &echoAge);
+                 if (echoAge <= A200G_ECHO_STALE_SECONDS &&
+                     !forceAcinfoCheckAfterTelnetUp) {
+                     CWLog("A200G bootstrap: Echo resumed before transaction; cancelling recovery");
+@@ -813,9 +838,9 @@
+                     break;
+                 }
+ 
+-                CWLog("A200G bootstrap: Telnet transaction %d/%d",
+-                      attempt, A200G_RETRY_COUNT);
+-                result = A200GRunTelnetBootstrap();
++                CWLog("A200G bootstrap: %s Telnet transaction %d/%d",
++                      target->name, attempt, A200G_RETRY_COUNT);
++                result = A200GRunTelnetBootstrap(target);
+                 if (result == A200G_BOOTSTRAP_VERIFIED) {
+                     recovered = 1;
+                     break;
+@@ -859,7 +884,7 @@
+         }
+     }
+ 
+-    CWLog("A200G bootstrap: worker stopped");
++    CWLog("A200G bootstrap: %s worker stopped", target->name);
+     return NULL;
+ }
+ 
+@@ -923,18 +948,26 @@
+     return *cursor == '\0';
+ }
+ 
+-CWBool A200GBootstrapConfigure(const char *apAddress, const char *apMac,
++CWBool A200GBootstrapConfigure(const char *ap1Address, const char *ap1Mac,
++                              const char *ap2Address, const char *ap2Mac,
+                               int telnetPort, const char *telnetPassword,
+                               const char *acinfoValue)
+ {
+-    struct in_addr parsedAddress;
+-    uint8_t parsedMac[6];
++    struct in_addr parsedAddress[A200G_BOOTSTRAP_TARGET_COUNT];
++    uint8_t parsedMac[A200G_BOOTSTRAP_TARGET_COUNT][6];
++    const char *addresses[A200G_BOOTSTRAP_TARGET_COUNT] = { ap1Address, ap2Address };
++    const char *macs[A200G_BOOTSTRAP_TARGET_COUNT] = { ap1Mac, ap2Mac };
+     size_t passwordLength;
+     size_t acinfoLength;
+     size_t i;
+ 
+-    if (apAddress == NULL || inet_pton(AF_INET, apAddress, &parsedAddress) != 1 ||
+-        !A200GParseMacAddress(apMac, parsedMac) ||
++    for (i = 0; i < A200G_BOOTSTRAP_TARGET_COUNT; ++i) {
++        if (addresses[i] == NULL ||
++            inet_pton(AF_INET, addresses[i], &parsedAddress[i]) != 1 ||
++            !A200GParseMacAddress(macs[i], parsedMac[i]))
++            return CW_FALSE;
++    }
++    if (memcmp(parsedMac[0], parsedMac[1], sizeof(parsedMac[0])) == 0 ||
+         telnetPort < 1 || telnetPort > 65535 ||
+         telnetPassword == NULL || acinfoValue == NULL)
+         return CW_FALSE;
+@@ -954,8 +987,12 @@
+         pthread_mutex_unlock(&gA200GStateMutex);
+         return CW_FALSE;
+     }
+-    memcpy(gA200GApAddress, apAddress, strlen(apAddress) + 1U);
+-    memcpy(gA200GApMac, parsedMac, sizeof(gA200GApMac));
++    for (i = 0; i < A200G_BOOTSTRAP_TARGET_COUNT; ++i) {
++        memcpy(gA200GTargets[i].address, addresses[i], strlen(addresses[i]) + 1U);
++        memcpy(gA200GTargets[i].mac, parsedMac[i], sizeof(gA200GTargets[i].mac));
++        memset(&gA200GTargets[i].lastEcho, 0, sizeof(gA200GTargets[i].lastEcho));
++        gA200GTargets[i].echoSerial = 0;
++    }
+     gA200GTelnetPort = (unsigned short)telnetPort;
+     memcpy(gA200GTelnetPassword, telnetPassword, passwordLength + 1U);
+     memcpy(gA200GAcinfoValue, acinfoValue, acinfoLength + 1U);
+@@ -1000,6 +1037,7 @@
+ 
+ CWBool A200GBootstrapStart(void)
+ {
++    size_t i;
+     pthread_mutex_lock(&gA200GStateMutex);
+     if (gA200GStarted) {
+         pthread_mutex_unlock(&gA200GStateMutex);
+@@ -1007,21 +1045,35 @@
+     }
+     if (!gA200GBootstrapConfigured) {
+         pthread_mutex_unlock(&gA200GStateMutex);
+-        CWLog("A200G bootstrap: required config.ac settings are missing or invalid");
++        CWLog("A200G bootstrap: required two-AP config.ac settings are missing or invalid");
+         return CW_FALSE;
+     }
+     if (!A200GControlSocketReady()) {
+         pthread_mutex_unlock(&gA200GStateMutex);
+-        CWLog("A200G bootstrap: UDP/%d control socket is not ready; worker not started",
++        CWLog("A200G bootstrap: UDP/%d control socket is not ready; workers not started",
+               CW_CONTROL_PORT);
+         return CW_FALSE;
+     }
+ 
+     gA200GStop = 0;
+-    if (!CWCreateThread(&gA200GWorkerThread, A200GBootstrapWorker, NULL)) {
+-        pthread_mutex_unlock(&gA200GStateMutex);
+-        CWLog("A200G bootstrap: failed to create worker thread");
+-        return CW_FALSE;
++    for (i = 0; i < A200G_BOOTSTRAP_TARGET_COUNT; ++i) {
++        if (!CWCreateThread(&gA200GWorkerThreads[i], A200GBootstrapWorker,
++                            &gA200GTargets[i])) {
++            size_t joined = i;
++            gA200GStop = 1;
++            pthread_mutex_unlock(&gA200GStateMutex);
++            while (joined > 0) {
++                --joined;
++                if (!pthread_equal(pthread_self(), gA200GWorkerThreads[joined]))
++                    (void)pthread_join(gA200GWorkerThreads[joined], NULL);
++            }
++            pthread_mutex_lock(&gA200GStateMutex);
++            gA200GStop = 0;
++            pthread_mutex_unlock(&gA200GStateMutex);
++            CWLog("A200G bootstrap: failed to create worker %lu; all started workers were stopped",
++                  (unsigned long)i + 1UL);
++            return CW_FALSE;
++        }
+     }
+     gA200GStarted = 1;
+     pthread_mutex_unlock(&gA200GStateMutex);
+@@ -1030,22 +1082,24 @@
+ 
+ void A200GBootstrapStop(void)
+ {
+-    CWThread thread;
++    CWThread threads[A200G_BOOTSTRAP_TARGET_COUNT];
+     int shouldJoin = 0;
++    size_t i;
+ 
+     pthread_mutex_lock(&gA200GStateMutex);
+     if (gA200GStarted) {
+         gA200GStop = 1;
+-        thread = gA200GWorkerThread;
++        for (i = 0; i < A200G_BOOTSTRAP_TARGET_COUNT; ++i)
++            threads[i] = gA200GWorkerThreads[i];
+         shouldJoin = 1;
+     }
+     pthread_mutex_unlock(&gA200GStateMutex);
+ 
+-    if (shouldJoin && !pthread_equal(pthread_self(), thread)) {
+-        (void)pthread_join(thread, NULL);
+-    }
+-
+     if (shouldJoin) {
++        for (i = 0; i < A200G_BOOTSTRAP_TARGET_COUNT; ++i) {
++            if (!pthread_equal(pthread_self(), threads[i]))
++                (void)pthread_join(threads[i], NULL);
++        }
+         pthread_mutex_lock(&gA200GStateMutex);
+         gA200GStarted = 0;
+         pthread_mutex_unlock(&gA200GStateMutex);
+diff -ruN capwap-source-head/A200GBootstrap.h capwap-source-dual-c/A200GBootstrap.h
+--- capwap-source-head/A200GBootstrap.h	2026-12-14 03:21:12.000000000 +0000
++++ capwap-source-dual-c/A200GBootstrap.h	2026-12-14 04:37:16.454275805 +0000
+@@ -11,7 +11,8 @@
+ void A200GBootstrapNoteEchoRequest(int WTPIndex);
+ 
+ /* Runtime target configuration is mandatory and must be loaded before Start. */
+-CWBool A200GBootstrapConfigure(const char *apAddress, const char *apMac,
++CWBool A200GBootstrapConfigure(const char *ap1Address, const char *ap1Mac,
++                               const char *ap2Address, const char *ap2Mac,
+                                int telnetPort, const char *telnetPassword,
+                                const char *acinfoValue);
+ #ifdef A200G_BOOTSTRAP_TESTING
+diff -ruN capwap-source-head/ACConfigFile.c capwap-source-dual-c/ACConfigFile.c
+--- capwap-source-head/ACConfigFile.c	2026-12-14 03:21:20.000000000 +0000
++++ capwap-source-dual-c/ACConfigFile.c	2026-12-14 04:39:47.406674254 +0000
+@@ -47,7 +47,7 @@
+ 
+ CWBool CWConfigFileInitLib() {
+ 
+-	gConfigValuesCount = 28;
++	gConfigValuesCount = 30;
+ 
+ 	CW_CREATE_ARRAY_ERR(gConfigValues,
+ 			    gConfigValuesCount,
+@@ -121,8 +121,8 @@
+ 	gConfigValues[14].code = "</AC_CONTROL_IPV4>";
+ 	gConfigValues[14].value.str_value = NULL;
+ 
+-	/* A200G runtime acinfo recovery worker settings. These four values are
+-	 * required; A200GBootstrapStart is deliberately fail-closed if absent. */
++	/* A200G runtime acinfo recovery settings. Both endpoint IP/MAC pairs and
++	 * the shared Telnet/ACINFO values are required; startup fails closed. */
+ 	gConfigValues[15].type = CW_STRING;
+ 	gConfigValues[15].code = "</A200G_BOOTSTRAP_AP_ADDRESS>";
+ 	gConfigValues[15].value.str_value = NULL;
+@@ -168,7 +168,7 @@
+ 	gConfigValues[25].code = "</A200G_MINI_AP_DHCP_LEASE_SECONDS>";
+ 	gConfigValues[25].value.int_value = 86400;
+ 
+-	/* The Telnet recovery endpoint is shared IPv4; pin it to AP1's MAC. */
++	/* AP1 Telnet endpoint; the ARP guard verifies this exact MAC before login. */
+ 	gConfigValues[26].type = CW_STRING;
+ 	gConfigValues[26].code = "</A200G_BOOTSTRAP_AP_MAC>";
+ 	gConfigValues[26].value.str_value = NULL;
+@@ -178,6 +178,16 @@
+ 	gConfigValues[27].code = "</A200G_REQUIRE_L2_PEER>";
+ 	gConfigValues[27].value.int_value = 1; /* fail closed by default in the A200G dual-AP build */
+ 
++	/* AP2 is pinned by the in-process Mini AP DHCP service. Its bootstrap
++	 * Telnet endpoint is separately MAC-verified before any credential/CMO. */
++	gConfigValues[28].type = CW_STRING;
++	gConfigValues[28].code = "</A200G_BOOTSTRAP_AP2_ADDRESS>";
++	gConfigValues[28].value.str_value = NULL;
++
++	gConfigValues[29].type = CW_STRING;
++	gConfigValues[29].code = "</A200G_BOOTSTRAP_AP2_MAC>";
++	gConfigValues[29].value.str_value = NULL;
++
+ 	return CW_TRUE;
+ }
+ 
+@@ -313,21 +323,31 @@
+ 		}
+ 	}
+ 
+-	/* The in-process bootstrap worker is configured before CWACInit creates
+-	 * the UDP listeners and starts the worker. All five keys are mandatory. */
++	/* Configure both fixed APs before CWACInit creates UDP listeners/workers.
++	 * Each endpoint is tied to its own six-byte hardware MAC identity. */
+ 	{
+-		const char *apAddress = NULL;
+-		const char *apMac = NULL;
++		const char *ap1Address = NULL;
++		const char *ap1Mac = NULL;
++		const char *ap2Address = NULL;
++		const char *ap2Mac = NULL;
+ 		const char *telnetPassword = NULL;
+ 		const char *acinfoValue = NULL;
+ 		int port = gConfigValues[16].value.int_value;
+ 		if(gConfigValues[15].value.str_value != NULL) {
+ 			CW_STRING_GET_START_WHITE_SPACES(gConfigValues[15].value.str_value, indexBlank);
+-			apAddress = gConfigValues[15].value.str_value + indexBlank;
++			ap1Address = gConfigValues[15].value.str_value + indexBlank;
+ 		}
+ 		if(gConfigValues[26].value.str_value != NULL) {
+ 			CW_STRING_GET_START_WHITE_SPACES(gConfigValues[26].value.str_value, indexBlank);
+-			apMac = gConfigValues[26].value.str_value + indexBlank;
++			ap1Mac = gConfigValues[26].value.str_value + indexBlank;
++		}
++		if(gConfigValues[28].value.str_value != NULL) {
++			CW_STRING_GET_START_WHITE_SPACES(gConfigValues[28].value.str_value, indexBlank);
++			ap2Address = gConfigValues[28].value.str_value + indexBlank;
++		}
++		if(gConfigValues[29].value.str_value != NULL) {
++			CW_STRING_GET_START_WHITE_SPACES(gConfigValues[29].value.str_value, indexBlank);
++			ap2Mac = gConfigValues[29].value.str_value + indexBlank;
+ 		}
+ 		if(gConfigValues[17].value.str_value != NULL) {
+ 			CW_STRING_GET_START_WHITE_SPACES(gConfigValues[17].value.str_value, indexBlank);
+@@ -337,9 +357,10 @@
+ 			CW_STRING_GET_START_WHITE_SPACES(gConfigValues[18].value.str_value, indexBlank);
+ 			acinfoValue = gConfigValues[18].value.str_value + indexBlank;
+ 		}
+-		if(!A200GBootstrapConfigure(apAddress, apMac, port, telnetPassword, acinfoValue)) {
++		if(!A200GBootstrapConfigure(ap1Address, ap1Mac, ap2Address, ap2Mac,
++				port, telnetPassword, acinfoValue)) {
+ 			return CWErrorRaise(CW_ERROR_INVALID_FORMAT,
+-				"Missing or invalid A200G bootstrap settings in config.ac");
++				"Missing or invalid dual-AP A200G bootstrap settings in config.ac");
+ 		}
+ 	}
+ 
+diff -ruN capwap-source-head/config.ac capwap-source-dual-c/config.ac
+--- capwap-source-head/config.ac	2026-12-14 03:21:20.000000000 +0000
++++ capwap-source-dual-c/config.ac	2026-12-14 04:37:16.455270908 +0000
+@@ -53,10 +53,13 @@
+ # Only set this option when you intentionally need one fixed advertised AC IP.
+ # </AC_CONTROL_IPV4> 192.168.122.2
+ 
+-# In-process A200G recovery worker: re-arm runtime OID 254 only after
+-# the AP has no valid Echo for 91 seconds or Telnet returns after an outage.
++# In-process C recovery workers: one shared implementation for both A200G APs.
++# Each Telnet endpoint is checked against its own exact Ethernet MAC before login.
++# AP1 uses its fixed management address; AP2 uses its MAC-pinned Mini AP DHCP lease.
+ </A200G_BOOTSTRAP_AP_ADDRESS> 192.168.122.1
+ </A200G_BOOTSTRAP_AP_MAC> 10:19:65:20:3d:4f
++</A200G_BOOTSTRAP_AP2_ADDRESS> 192.168.122.245
++</A200G_BOOTSTRAP_AP2_MAC> 10:19:65:1f:f1:b0
+ </A200G_BOOTSTRAP_TELNET_PORT> 23
+ </A200G_BOOTSTRAP_TELNET_PASSWORD> admin
+ </A200G_BOOTSTRAP_ACINFO> 1;192.168.122.2;
+diff -ruN capwap-source-head/docs/A200G_BOOTSTRAP_PORT_20261210.md capwap-source-dual-c/docs/A200G_BOOTSTRAP_PORT_20261210.md
+--- capwap-source-head/docs/A200G_BOOTSTRAP_PORT_20261210.md	2026-12-14 03:21:12.000000000 +0000
++++ capwap-source-dual-c/docs/A200G_BOOTSTRAP_PORT_20261210.md	2026-12-14 04:39:47.406998825 +0000
+@@ -4,19 +4,30 @@
+ It does not restore the older Experiment-A source tree and does not replace the
+ Run 51 Join/Configure parser or heap-ownership repairs.
+ 
+-## Runtime configuration (all four keys are required)
++## Runtime configuration (both endpoint IP/MAC pairs are required)
+ 
+ ```text
+ </A200G_BOOTSTRAP_AP_ADDRESS> 192.168.122.1
++</A200G_BOOTSTRAP_AP_MAC> 10:19:65:20:3d:4f
++</A200G_BOOTSTRAP_AP2_ADDRESS> 192.168.122.245
++</A200G_BOOTSTRAP_AP2_MAC> 10:19:65:1f:f1:b0
+ </A200G_BOOTSTRAP_TELNET_PORT> 23
+ </A200G_BOOTSTRAP_TELNET_PASSWORD> admin
+ </A200G_BOOTSTRAP_ACINFO> 1;192.168.122.2;
+ ```
+ 
+-The AC parses and validates these values before worker startup. The worker is
+-compiled into the AC executable as `A200GBootstrap.o`; it is not an external
+-Python process. It starts only after the AC UDP/5246 control socket and the
+-WTP state mutex are ready. AC shutdown joins the worker before closing sockets.
++The C AC owns both APs. AP1 keeps its configured address; AP2's address is the
++MAC-pinned reservation supplied by the in-process Mini AP DHCP service. Each
++endpoint is checked against its own exact six-byte MAC in `/proc/net/arp` before
++Telnet credentials or CMO commands are sent. No IP-range scan or remembered-IP
++fallback is used.
++
++`A200GBootstrap.o` is compiled into the single AC executable. The shared C
++implementation maintains separate per-AP Echo/session health and gives each AP
++its own worker so a slow/unavailable Telnet endpoint cannot stall the other AP.
++Both workers start only after the AC UDP/5246 control socket and WTP state mutex
++are ready. AC shutdown joins both workers before closing sockets. The standalone
++Rust reconnect daemon is no longer required.
+ 
+ ## Recovery conditions and safety guards
+ 
+@@ -27,9 +38,9 @@
+   `acinfo` check. The Telnet-return trigger can force the read/check even when the
+   last Echo is still fresh, but a fresh Echo or an active Run-state session still
+   blocks a mismatched-value write.
+-- The worker rechecks Echo health and whether the target AP still owns a WTP
+-  session in `CW_ENTER_RUN` immediately before a write. If that Run session is
+-  still active, the write is deferred.
++- Each AP's worker rechecks Echo health and whether a WTP session with that
++  exact hardware MAC is still in `CW_ENTER_RUN` immediately before a write. A
++  Run session belonging to AP1 does not suppress AP2 recovery, and vice versa.
+ - It enters the Telnet `debugshell`, reads volatile CMO OID 254, avoids a write
+   when the current value already matches, otherwise sets OID 254 and reads it
+   back for verification. It never writes OID 0 and never executes `cm save`.
+@@ -41,10 +52,10 @@
+ 
+ ## Validation boundary
+ 
+-The worker has a localhost Telnet mock regression with ASan/UBSan, plus static
+-integration checks for config parsing, lifecycle, UDP/5246 readiness, state
+-hooks, Echo parsing, OID restrictions, and bounded re-arm. MIPS compilation is
+-performed by the repository CI. This source integration itself is not proof of
++The AP1 and AP2 Telnet paths have localhost mock regressions with ASan/UBSan,
++plus static integration checks for both config endpoints, lifecycle, UDP/5246
++readiness, independent MAC-scoped Echo/Run guards, OID restrictions, and bounded
++re-arm. MIPS compilation is performed by the repository CI. This source integration itself is not proof of
+ new real-device cold-start/reboot success; that still requires the user's
+ staging validation. Type 65009 remains separately controlled by `rtk_enable`;
+ this patch does not alter its WLAN-slot behavior.
+diff -ruN capwap-source-head/tests/check_a200g_bootstrap_integration.py capwap-source-dual-c/tests/check_a200g_bootstrap_integration.py
+--- capwap-source-head/tests/check_a200g_bootstrap_integration.py	2026-12-14 03:21:20.000000000 +0000
++++ capwap-source-dual-c/tests/check_a200g_bootstrap_integration.py	2026-12-14 04:44:16.886197046 +0000
+@@ -33,14 +33,16 @@
+     "</A200G_BOOTSTRAP_TELNET_PASSWORD>": "admin",
+     "</A200G_BOOTSTRAP_ACINFO>": "1;192.168.122.2;",
+     "</A200G_BOOTSTRAP_AP_MAC>": "10:19:65:20:3d:4f",
++    "</A200G_BOOTSTRAP_AP2_ADDRESS>": "192.168.122.245",
++    "</A200G_BOOTSTRAP_AP2_MAC>": "10:19:65:1f:f1:b0",
+ }
+ for key, value in keys.items():
+     check(config_ac.count(key) == 1 and re.search(re.escape(key) + r"\s+" + re.escape(value) + r"\s*$", config_ac, re.M),
+           f"config.ac missing/incorrect required value {key}")
+     check(key in config, f"parser does not declare {key}")
+-check("gConfigValuesCount = 28;" in config and "A200G_REQUIRE_L2_PEER" in config, "config parser count includes bootstrap, Mini AP DHCP, and strict L2 peer flag")
+-check("A200GBootstrapConfigure(apAddress, apMac, port, telnetPassword, acinfoValue)" in config,
+-      "config parser does not validate/commit all five fields")
++check("gConfigValuesCount = 30;" in config and "A200G_REQUIRE_L2_PEER" in config, "config parser count includes bootstrap, Mini AP DHCP, and strict L2 peer flag")
++check("A200GBootstrapConfigure(ap1Address, ap1Mac, ap2Address, ap2Mac" in config,
++      "config parser does not validate/commit both AP endpoints and shared credentials")
+ mini_ap_dhcp_keys = (
+     "</A200G_MINI_AP_DHCP_ENABLE>",
+     "</A200G_MINI_AP_DHCP_SERVER_IPV4>",
+@@ -57,7 +59,7 @@
+       "Mini AP DHCP settings are not passed through strict configuration validation")
+ check("A200GMiniApDhcp.o" in makefile,
+       "Mini AP DHCP responder is not linked into the AC")
+-check("CW_ERROR_INVALID_FORMAT" in config and "Missing or invalid A200G bootstrap settings" in config,
++check("CW_ERROR_INVALID_FORMAT" in config and "Missing or invalid dual-AP A200G bootstrap settings" in config,
+       "missing/invalid bootstrap configuration must fail startup")
+ 
+ check("A200GBootstrap.o" in makefile, "A200GBootstrap.c is not compiled into AC")
+@@ -65,16 +67,21 @@
+       "worker must start after AC initialization and socket setup")
+ check("A200GBootstrapStop();" in ac and ac.index("A200GBootstrapStop();") < ac.index("CWNetworkCloseMultiHomedSocket(&gACSocket)"),
+       "worker must stop before CAPWAP control sockets close")
+-check("A200GBootstrapConfigure(const char *apAddress, const char *apMac" in header and "A200GBootstrapNoteEchoRequest" in header,
+-      "public configuration/Echo hook API missing")
++check("A200GBootstrapConfigure(const char *ap1Address, const char *ap1Mac" in header and
++      "const char *ap2Address, const char *ap2Mac" in header and "A200GBootstrapNoteEchoRequest" in header,
++      "public dual-AP configuration/Echo hook API missing")
+ check("gA200GBootstrapConfigured" in module and "A200GControlSocketReady()" in module,
+       "worker startup must require validated config and UDP/5246 socket")
+ check("CW_CONTROL_PORT" in module and "SOCK_DGRAM" in module,
+       "control socket guard does not verify UDP CAPWAP listener")
+ 
+ # Runtime configuration—not compile-time defaults—must define AP endpoint and CMO target.
+-for symbol in ("gA200GApAddress", "gA200GApMac", "gA200GTelnetPort", "gA200GTelnetPassword", "gA200GAcinfoValue"):
++for symbol in ("gA200GTargets[A200G_BOOTSTRAP_TARGET_COUNT]", "gA200GTelnetPort", "gA200GTelnetPassword", "gA200GAcinfoValue"):
+     check(symbol in module, f"runtime config field {symbol} missing")
++check("A200G_BOOTSTRAP_TARGET_COUNT 2" in module and "gA200GWorkerThreads[A200G_BOOTSTRAP_TARGET_COUNT]" in module,
++      "both fixed APs must be serviced by one shared C implementation")
++check('"AP1"' in module and '"AP2"' in module and "target->mac" in module and "target->address" in module,
++      "each bootstrap worker must use its own MAC/IP target record")
+ for forbidden in ("#define A200G_AP_ADDRESS", "#define A200G_TELNET_PORT", "#define A200G_TELNET_PASSWORD", "#define A200G_ACINFO_VALUE"):
+     check(forbidden not in module, f"compiled-in target default returned: {forbidden}")
+ check("A200GValidateAcinfo" in module and "inet_pton(AF_INET" in module,
+@@ -87,23 +94,27 @@
+       "missing Echo threshold must trigger after 90 seconds (91st second)")
+ check("A200G_ECHO_REARM_TIMEOUT_SECONDS 90" in module,
+       "recovery must be re-armed after bounded 90-second Echo wait")
+-check("A200GIsTargetRunSessionActive()" in module and "refusing to modify acinfo" in module,
+-      "stale Echo must not rewrite acinfo while target WTP remains in Run")
+-check("A200GTargetNeighborMatches()" in module and "refusing OID 254 write" in module,
+-      "Telnet recovery must fail closed when shared IPv4 resolves to another/ambiguous MAC")
+-check("gWTPs[WTPIndex].peer.mac" in module and "gA200GApMac" in module,
+-      "Echo health must be scoped to the configured AP MAC")
+-check("peer->mac, gA200GApMac" in module,
+-      "Run-state guard must be scoped to the configured AP MAC")
++check("A200GIsTargetRunSessionActive(target)" in module and "refusing to modify acinfo" in module,
++      "stale Echo must not rewrite acinfo while that target WTP remains in Run")
++check("A200GTargetNeighborMatches(target)" in module and "refusing OID 254 write" in module,
++      "each Telnet recovery must fail closed when its IPv4 resolves to another/ambiguous MAC")
++check("gWTPs[WTPIndex].peer.mac" in module and "gA200GTargets[i].mac" in module,
++      "Echo health must be independently scoped to either configured AP MAC")
++check("peer->mac, target->mac" in module,
++      "Run-state guard must be scoped to the selected AP MAC")
+ check("CLOCK_MONOTONIC" in module and "nanosleep" in module,
+       "worker timing must use monotonic time and interruptible relative sleep")
+ check("A200GWaitForApUp" in module and "A200GPortIsUp" in module,
+       "worker must detect Telnet offline-to-online transitions")
++check("A200GWorkerThreads[i]" in module and "A200GBootstrapWorker,\n                            &gA200GTargets[i]" in module,
++      "worker startup must pass each independent target record")
++check("gA200GTargets[i].echoSerial = 0" in module,
++      "each AP must have a separately initialized Echo serial")
+ check("forceAcinfoCheckAfterTelnetUp = 1" in module,
+       "Telnet offline-to-online transition must independently queue an acinfo check")
+ check("echoAge <= A200G_ECHO_STALE_SECONDS &&\n                !forceAcinfoCheckAfterTelnetUp" in module,
+       "fresh Echo must not suppress a Telnet-transition acinfo read")
+-check("A200G bootstrap: Telnet returned after outage; checking runtime acinfo" in module,
++check("A200G bootstrap: %s Telnet returned after outage; checking runtime acinfo" in module,
+       "Telnet-return trigger must be observable in the AC log")
+ 
+ # State and heartbeat hooks in the exact Run51 state machine.
+diff -ruN capwap-source-head/tests/test_a200g_bootstrap_telnet.c capwap-source-dual-c/tests/test_a200g_bootstrap_telnet.c
+--- capwap-source-head/tests/test_a200g_bootstrap_telnet.c	2026-12-14 03:21:12.000000000 +0000
++++ capwap-source-dual-c/tests/test_a200g_bootstrap_telnet.c	2026-12-14 04:39:25.884712720 +0000
+@@ -71,8 +71,9 @@
+ static int configure_bootstrap_test_target(void)
+ {
+     if (!ensure_control_socket()) return 0;
+-    return A200GBootstrapConfigure("127.0.0.1", "10:19:65:20:3d:4f", (int)test_port,
+-                                   "admin", "1;192.168.122.2;");
++    return A200GBootstrapConfigure("127.0.0.1", "10:19:65:20:3d:4f",
++                                   "127.0.0.2", "10:19:65:1f:f1:b0",
++                                   (int)test_port, "admin", "1;192.168.122.2;");
+ }
+ 
+ typedef struct {
+@@ -237,7 +238,7 @@
+     if (mock.listen_fd < 0) return 50;
+     memset(&sa, 0, sizeof(sa));
+     sa.sin_family = AF_INET;
+-    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++    sa.sin_addr.s_addr = htonl(INADDR_ANY);
+     sa.sin_port = 0;
+     if (bind(mock.listen_fd, (struct sockaddr *)&sa, sizeof(sa)) != 0 ||
+         getsockname(mock.listen_fd, (struct sockaddr *)&sa, &slen) != 0 ||
+@@ -248,8 +249,10 @@
+     test_port = ntohs(sa.sin_port);
+     if (!configure_bootstrap_test_target()) return 55;
+     pthread_mutex_lock(&gA200GEchoMutex);
+-    gA200GEchoSerial = 0;
+-    memset(&gA200GLastEcho, 0, sizeof(gA200GLastEcho));
++    memset(&gA200GTargets[0].lastEcho, 0, sizeof(gA200GTargets[0].lastEcho));
++    memset(&gA200GTargets[1].lastEcho, 0, sizeof(gA200GTargets[1].lastEcho));
++    gA200GTargets[0].echoSerial = 0;
++    gA200GTargets[1].echoSerial = 0;
+     pthread_mutex_unlock(&gA200GEchoMutex);
+     gWTPs[0].isNotFree = CW_FALSE;
+ 
+@@ -274,7 +277,7 @@
+ }
+ 
+ static int run_case(const char *initial, int inject_echo, int expect_set,
+-                    int expect_result)
++                    int expect_result, size_t targetIndex)
+ {
+     Mock m;
+     struct sockaddr_in sa;
+@@ -288,12 +291,13 @@
+     if (m.listen_fd < 0) return 10;
+     memset(&sa, 0, sizeof(sa));
+     sa.sin_family = AF_INET;
+-    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++    sa.sin_addr.s_addr = htonl(INADDR_ANY);
+     sa.sin_port = 0;
+     if (bind(m.listen_fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) return 11;
+     if (getsockname(m.listen_fd, (struct sockaddr *)&sa, &slen) != 0) return 11;
+     test_port = ntohs(sa.sin_port);
+     if (listen(m.listen_fd, 1) != 0) return 11;
++    if (targetIndex >= A200G_BOOTSTRAP_TARGET_COUNT) return 57;
+     if (!configure_bootstrap_test_target()) return 56;
+     if (pthread_create(&th, NULL, mock_server, &m) != 0) return 12;
+     memset(&gWTPs[0].address, 0, sizeof(gWTPs[0].address));
+@@ -302,17 +306,22 @@
+     if (inject_echo) {
+         struct sockaddr_in *w = (struct sockaddr_in *)&gWTPs[0].address;
+         w->sin_family = AF_INET;
+-        w->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++        w->sin_addr.s_addr = inet_addr(gA200GTargets[targetIndex].address);
+         gWTPs[0].isNotFree = CW_TRUE;
++        gWTPs[0].peer.valid = 1;
++        memcpy(gWTPs[0].peer.mac, gA200GTargets[targetIndex].mac,
++               sizeof(gA200GTargets[targetIndex].mac));
+         A200GBootstrapSetWTPState(0, CW_ENTER_RUN);
+         A200GBootstrapNoteEchoRequest(0);
+     } else {
+         pthread_mutex_lock(&gA200GEchoMutex);
+-        gA200GEchoSerial = 0;
+-        memset(&gA200GLastEcho, 0, sizeof(gA200GLastEcho));
++        memset(&gA200GTargets[0].lastEcho, 0, sizeof(gA200GTargets[0].lastEcho));
++        memset(&gA200GTargets[1].lastEcho, 0, sizeof(gA200GTargets[1].lastEcho));
++        gA200GTargets[0].echoSerial = 0;
++        gA200GTargets[1].echoSerial = 0;
+         pthread_mutex_unlock(&gA200GEchoMutex);
+     }
+-    result = A200GRunTelnetBootstrap();
++    result = A200GRunTelnetBootstrap(&gA200GTargets[targetIndex]);
+     pthread_join(th, NULL);
+     close(m.listen_fd);
+     if (m.fail || m.saw_set != expect_set || result != expect_result) {
+@@ -330,8 +339,9 @@
+     struct sockaddr_in *w = (struct sockaddr_in *)&gWTPs[0].address;
+     static const uint8_t ap1Mac[6] = {0x10,0x19,0x65,0x20,0x3d,0x4f};
+ 
+-    if (!A200GBootstrapConfigure("192.168.122.1", "10:19:65:20:3d:4f", 23,
+-                                 "admin", "1;192.168.122.2;"))
++    if (!A200GBootstrapConfigure("192.168.122.1", "10:19:65:20:3d:4f",
++                                 "192.168.122.245", "10:19:65:1f:f1:b0",
++                                 23, "admin", "1;192.168.122.2;"))
+         return 46;
+     if (A200GEchoWaitWindowExpired(&startedAt, &now)) {
+         fprintf(stderr, "Echo re-arm window expired too early\n");
+@@ -350,22 +360,22 @@
+     gWTPs[0].peer.valid = 1;
+     memcpy(gWTPs[0].peer.mac, ap1Mac, sizeof(ap1Mac));
+     A200GBootstrapSetWTPState(0, CW_ENTER_RUN);
+-    if (!A200GIsTargetRunSessionActive()) {
++    if (!A200GIsTargetRunSessionActive(&gA200GTargets[0])) {
+         fprintf(stderr, "target AP1 Run-state session was not detected by MAC\n");
+         return 42;
+     }
+     gWTPs[0].peer.mac[5] ^= 0x01;
+-    if (A200GIsTargetRunSessionActive()) {
++    if (A200GIsTargetRunSessionActive(&gA200GTargets[0])) {
+         fprintf(stderr, "another AP's same-IP session was not isolated\n");
+         return 43;
+     }
+     gWTPs[0].peer.valid = 0;
+-    if (!A200GIsTargetRunSessionActive()) {
++    if (!A200GIsTargetRunSessionActive(&gA200GTargets[0])) {
+         fprintf(stderr, "unknown legacy same-IP session did not fail closed\n");
+         return 44;
+     }
+     A200GBootstrapSetWTPState(0, CW_ENTER_CONFIGURE);
+-    if (A200GIsTargetRunSessionActive()) {
++    if (A200GIsTargetRunSessionActive(&gA200GTargets[0])) {
+         fprintf(stderr, "non-Run A200G session was incorrectly marked active\n");
+         return 45;
+     }
+@@ -380,19 +390,23 @@
+     if (A200GValidateAcinfo("0;")) return 64;
+     if (A200GValidateAcinfo("1;not-an-ip;")) return 65;
+     if (A200GValidateAcinfo("1;192.168.122.2;extra")) return 66;
+-    if (A200GBootstrapConfigure("127.0.0.1", "10:19:65:20:3d:4f", 23, "admin", "1;$(id);"))
++    if (A200GBootstrapConfigure("127.0.0.1", "10:19:65:20:3d:4f",
++                                 "127.0.0.2", "10:19:65:1f:f1:b0",
++                                 23, "admin", "1;$(id);"))
+         return 67;
+-    if (A200GBootstrapConfigure("127.0.0.1", "01:00:5e:00:00:01", 23, "admin",
+-                                "1;192.168.122.2;"))
++    if (A200GBootstrapConfigure("127.0.0.1", "01:00:5e:00:00:01",
++                                "127.0.0.2", "10:19:65:1f:f1:b0",
++                                23, "admin", "1;192.168.122.2;"))
+         return 71;
+     A200GBootstrapTestSetNeighborMatch(0);
+-    if (A200GTargetNeighborMatches()) return 72;
++    if (A200GTargetNeighborMatches(&gA200GTargets[0])) return 72;
+     A200GBootstrapTestSetNeighborMatch(1);
+-    if (!A200GTargetNeighborMatches()) return 73;
++    if (!A200GTargetNeighborMatches(&gA200GTargets[0])) return 73;
+     {
+         struct in_addr preferred;
+-        if (!A200GBootstrapConfigure("127.0.0.1", "10:19:65:20:3d:4f", 23, "admin",
+-                                     "2;192.168.122.2;8.8.8.8;"))
++        if (!A200GBootstrapConfigure("127.0.0.1", "10:19:65:20:3d:4f",
++                                     "127.0.0.2", "10:19:65:1f:f1:b0",
++                                     23, "admin", "2;192.168.122.2;8.8.8.8;"))
+             return 69;
+         if (!A200GBootstrapGetPreferredControlIPv4(&preferred) ||
+             preferred.s_addr != inet_addr("192.168.122.2")) {
+@@ -408,36 +422,59 @@
+     struct sockaddr_in *address = (struct sockaddr_in *)&gWTPs[0].address;
+     uint8_t ap1[6] = {0x10,0x19,0x65,0x20,0x3d,0x4f};
+     uint8_t ap2[6] = {0x10,0x19,0x65,0x1f,0xf1,0xb0};
+-    unsigned long before;
++    unsigned long ap1Before;
++    unsigned long ap2Before;
+ 
+-    if (!A200GBootstrapConfigure("192.168.122.1", "10:19:65:20:3d:4f", 23,
+-                                 "admin", "1;192.168.122.2;"))
++    if (!A200GBootstrapConfigure("192.168.122.1", "10:19:65:20:3d:4f",
++                                 "192.168.122.245", "10:19:65:1f:f1:b0",
++                                 23, "admin", "1;192.168.122.2;"))
+         return 79;
++    pthread_mutex_lock(&gA200GEchoMutex);
++    gA200GTargets[0].echoSerial = 0;
++    gA200GTargets[1].echoSerial = 0;
++    memset(&gA200GTargets[0].lastEcho, 0, sizeof(gA200GTargets[0].lastEcho));
++    memset(&gA200GTargets[1].lastEcho, 0, sizeof(gA200GTargets[1].lastEcho));
++    pthread_mutex_unlock(&gA200GEchoMutex);
++
+     memset(&gWTPs[0], 0, sizeof(gWTPs[0]));
+     gWTPs[0].isNotFree = CW_TRUE;
+     gWTPs[0].currentState = CW_ENTER_RUN;
+     address->sin_family = AF_INET;
+     address->sin_addr.s_addr = inet_addr("192.168.122.1");
+     gWTPs[0].peer.valid = 1;
++
++    /* AP2's session is active only for AP2, not AP1. */
+     memcpy(gWTPs[0].peer.mac, ap2, sizeof(ap2));
+-    if (A200GIsTargetRunSessionActive()) return 74;
+-    pthread_mutex_lock(&gA200GEchoMutex);
+-    before = gA200GEchoSerial;
+-    pthread_mutex_unlock(&gA200GEchoMutex);
++    if (A200GIsTargetRunSessionActive(&gA200GTargets[0])) return 74;
++    if (!A200GIsTargetRunSessionActive(&gA200GTargets[1])) return 80;
+     A200GBootstrapNoteEchoRequest(0);
+     pthread_mutex_lock(&gA200GEchoMutex);
+-    if (gA200GEchoSerial != before) { pthread_mutex_unlock(&gA200GEchoMutex); return 75; }
++    ap1Before = gA200GTargets[0].echoSerial;
++    ap2Before = gA200GTargets[1].echoSerial;
++    if (ap1Before != 0 || ap2Before != 1) {
++        pthread_mutex_unlock(&gA200GEchoMutex);
++        return 75;
++    }
+     pthread_mutex_unlock(&gA200GEchoMutex);
+ 
++    /* Switch the same WTP slot to AP1: AP1 alone becomes active and its Echo
++     * counter advances without touching AP2's counter. */
+     memcpy(gWTPs[0].peer.mac, ap1, sizeof(ap1));
+-    if (!A200GIsTargetRunSessionActive()) return 76;
++    if (!A200GIsTargetRunSessionActive(&gA200GTargets[0])) return 76;
++    if (A200GIsTargetRunSessionActive(&gA200GTargets[1])) return 81;
+     A200GBootstrapNoteEchoRequest(0);
+     pthread_mutex_lock(&gA200GEchoMutex);
+-    if (gA200GEchoSerial != before + 1UL) { pthread_mutex_unlock(&gA200GEchoMutex); return 77; }
++    if (gA200GTargets[0].echoSerial != ap1Before + 1UL ||
++        gA200GTargets[1].echoSerial != ap2Before) {
++        pthread_mutex_unlock(&gA200GEchoMutex);
++        return 77;
++    }
+     pthread_mutex_unlock(&gA200GEchoMutex);
+ 
++    /* A legacy session without a MAC at AP1's address fails closed for AP1. */
+     gWTPs[0].peer.valid = 0;
+-    if (!A200GIsTargetRunSessionActive()) return 78; /* unknown legacy session: fail closed */
++    if (!A200GIsTargetRunSessionActive(&gA200GTargets[0])) return 78;
++    if (A200GIsTargetRunSessionActive(&gA200GTargets[1])) return 82;
+     memset(&gWTPs[0], 0, sizeof(gWTPs[0]));
+     return 0;
+ }
+@@ -484,13 +521,15 @@
+     if (rc) return rc;
+     rc = test_target_peer_mac_scope();
+     if (rc) return rc;
+-    rc = run_case("1;192.168.122.2;", 0, 0, A200G_BOOTSTRAP_VERIFIED);
++    rc = run_case("1;192.168.122.2;", 0, 0, A200G_BOOTSTRAP_VERIFIED, 0);
++    if (rc) return rc;
++    rc = run_case(NULL, 0, 1, A200G_BOOTSTRAP_VERIFIED, 0);
+     if (rc) return rc;
+-    rc = run_case(NULL, 0, 1, A200G_BOOTSTRAP_VERIFIED);
++    rc = run_case(NULL, 0, 1, A200G_BOOTSTRAP_VERIFIED, 1);
+     if (rc) return rc;
+-    rc = run_case("0;192.168.122.99;", 0, 1, A200G_BOOTSTRAP_VERIFIED);
++    rc = run_case("0;192.168.122.99;", 0, 1, A200G_BOOTSTRAP_VERIFIED, 0);
+     if (rc) return rc;
+-    rc = run_case(NULL, 1, 0, A200G_BOOTSTRAP_ABORTED);
++    rc = run_case(NULL, 1, 0, A200G_BOOTSTRAP_ABORTED, 0);
+     if (rc) return rc;
+     rc = test_recovery_timers_and_run_state_guard();
+     if (rc) return rc;
+@@ -502,6 +541,6 @@
+     usleep(100000);
+     A200GBootstrapStop();
+     if (testControlSocket >= 0) close(testControlSocket);
+-    puts("PASS: correct-value no-write; missing/wrong-value set and readback; fresh-Echo write guard; bounded Echo re-arm (worker performs a second verified write after no Echo); Run-state write guard; config and UDP/5246 validation; binary-safe Telnet buffer matching; split-IAC Telnet/login; worker shutdown; MAC-pinned target session/Echo and fail-closed ARP guard");
++    puts("PASS: correct-value no-write; missing/wrong-value set and readback; fresh-Echo write guard; bounded Echo re-arm (worker performs a second verified write after no Echo); Run-state write guard; config and UDP/5246 validation; binary-safe Telnet buffer matching; split-IAC Telnet/login for AP1 and AP2; worker shutdown; MAC-pinned target session/Echo and fail-closed ARP guard");
+     return 0;
+ }
+diff -ruN capwap-source-head/tools/check_a200g_mini_ap_dhcp.py capwap-source-dual-c/tools/check_a200g_mini_ap_dhcp.py
+--- capwap-source-head/tools/check_a200g_mini_ap_dhcp.py	2026-12-14 03:21:12.000000000 +0000
++++ capwap-source-dual-c/tools/check_a200g_mini_ap_dhcp.py	2026-12-14 04:44:09.315597266 +0000
+@@ -72,7 +72,7 @@
+     raise SystemExit("FAIL: Mini AP DHCP handler must run before CAPWAP socket demux")
+ if "CWManageIncomingPacket" in network[handle_pos:demux_pos]:
+     raise SystemExit("FAIL: DHCP datagrams must never enter CAPWAP state handling")
+-if "A200GMiniApDhcpConfigure" not in config_src or "gConfigValuesCount = 27" not in config_src:
++if "A200GMiniApDhcpConfigure" not in config_src or "gConfigValuesCount = 30" not in config_src:
+     raise SystemExit("FAIL: config parser is not wired to Mini AP DHCP settings")
+ if "A200GMiniApDhcp.o" not in makefile:
+     raise SystemExit("FAIL: Mini AP DHCP implementation object is absent from AC build")
