@@ -22,8 +22,9 @@ const ACINFO_VALUE: &str = "1;192.168.122.2;";
 const DEBUG_SHELL_COMMAND: &str = "debugshell";
 const GET_ACINFO_COMMAND: &str = "cm get_val 254 acinfo";
 const SET_ACINFO_COMMAND: &str = "cm set_val 254 acinfo \"1;192.168.122.2;\"";
-const AP_DEVICES: [(&str, &str); 2] = [
-    ("ap1", "10:19:65:20:3d:4f"),
+const AP_DEVICES: [(&str, &str); 1] = [
+    // AP1 is exclusively owned by the in-process C A200GBootstrap worker.
+    // Rust manages AP2 only, avoiding concurrent Telnet/OID-254 writes.
     ("ap2", "10:19:65:1f:f1:b0"),
 ];
 
@@ -632,11 +633,11 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
-    fn only_the_two_user_confirmed_macs_are_watched() {
+    fn only_ap2_is_watched_because_the_c_ac_owns_ap1() {
         let targets = target_macs();
-        assert_eq!(targets.len(), 2);
+        assert_eq!(targets.len(), 1);
         assert!(targets.contains("10:19:65:1f:f1:b0"));
-        assert!(targets.contains("10:19:65:20:3d:4f"));
+        assert!(!targets.contains("10:19:65:20:3d:4f"));
         assert!(!targets.contains("10:19:65:1f:f1:80"));
     }
 
@@ -645,9 +646,9 @@ mod tests {
         let targets = target_macs();
         let text = "10:19:65:1f:f1:80 dev lan1 master br-lan\n10:19:65:1f:f1:b0 dev lan2 master br-lan\n10:19:65:20:3d:4f dev lan3 master br-lan\n";
         let found = parse_fdb_macs(text, &targets);
-        assert_eq!(found.len(), 2);
+        assert_eq!(found.len(), 1);
         assert!(found.contains("10:19:65:1f:f1:b0"));
-        assert!(found.contains("10:19:65:20:3d:4f"));
+        assert!(!found.contains("10:19:65:20:3d:4f"));
     }
 
     #[test]
@@ -655,9 +656,9 @@ mod tests {
         let targets = target_macs();
         let text = "IP address HW type Flags HW address Mask Device\n192.168.122.11 0x1 0x2 10:19:65:1f:f1:b0 * br-lan\n192.168.122.12 0x1 0x2 10:19:65:20:3d:4f * br-lan\n192.168.122.13 0x1 0x2 aa:bb:cc:dd:ee:ff * br-lan\n192.168.122.14 0x1 0x0 10:19:65:1f:f1:80 * br-lan\n";
         let arp = parse_arp_by_target_mac(text, &targets);
-        assert_eq!(arp.len(), 2);
+        assert_eq!(arp.len(), 1);
         assert_eq!(arp.get("10:19:65:1f:f1:b0").unwrap(), &vec![Ipv4Addr::new(192, 168, 122, 11)]);
-        assert_eq!(arp.get("10:19:65:20:3d:4f").unwrap(), &vec![Ipv4Addr::new(192, 168, 122, 12)]);
+        assert!(!arp.contains_key("10:19:65:20:3d:4f"));
     }
 
     #[test]
