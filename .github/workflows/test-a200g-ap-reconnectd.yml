@@ -1,0 +1,28 @@
+name: a200g-ap-reconnectd-tests
+
+on:
+  pull_request:
+    paths:
+      - "a200g-ap-reconnectd/**"
+      - ".github/workflows/test-a200g-ap-reconnectd.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "a200g-ap-reconnectd/**"
+      - ".github/workflows/test-a200g-ap-reconnectd.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  rust-tests:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: run Rust unit tests
+        working-directory: a200g-ap-reconnectd
+        run: cargo test
