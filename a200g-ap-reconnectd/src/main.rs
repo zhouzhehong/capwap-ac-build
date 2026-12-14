@@ -213,6 +213,38 @@ fn tcp_port_open(ip: Ipv4Addr, port: u16, timeout: Duration) -> bool {
     TcpStream::connect_timeout(&addr, timeout).is_ok()
 }
 
+/// Return the current, resolved neighbor MAC for an exact IPv4 address.
+fn arp_mac_for_ip(text: &str, ip: Ipv4Addr) -> Option<String> {
+    for line in text.lines().skip(1) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 4 || fields[0] != ip.to_string() {
+            continue;
+        }
+        let flags = fields[2].trim_start_matches("0x");
+        if u32::from_str_radix(flags, 16).unwrap_or(0) == 0 {
+            return None;
+        }
+        return normalize_mac(fields[3]);
+    }
+    None
+}
+
+/// Verify the kernel neighbor mapping after TCP connect and before Telnet credentials.
+fn verify_connected_neighbor(cfg: &Config, ip: Ipv4Addr, expected_mac: &str) -> io::Result<()> {
+    let expected = normalize_mac(expected_mac).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "invalid expected AP MAC")
+    })?;
+    let arp_text = fs::read_to_string(&cfg.arp_table)?;
+    let actual = arp_mac_for_ip(&arp_text, ip);
+    if actual.as_deref() != Some(expected.as_str()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing Telnet to {ip}: current ARP MAC {:?} does not match target {}", actual, expected),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Default, Debug)]
 struct ApState {
     last_ip: Option<Ipv4Addr>,
@@ -293,9 +325,12 @@ struct TelnetSession {
 }
 
 impl TelnetSession {
-    fn connect(ip: Ipv4Addr, cfg: &Config) -> io::Result<Self> {
+    fn connect(ip: Ipv4Addr, expected_mac: &str, cfg: &Config) -> io::Result<Self> {
         let addr = SocketAddr::new(IpAddr::V4(ip), cfg.telnet_port);
         let stream = TcpStream::connect_timeout(&addr, cfg.tcp_probe_timeout.max(Duration::from_secs(2)))?;
+        // The IP-to-MAC row may have changed since the monitoring snapshot.
+        // Refuse the session before sending login/password or any CMO command.
+        verify_connected_neighbor(cfg, ip, expected_mac)?;
         stream.set_read_timeout(Some(Duration::from_millis(200)))?;
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         Ok(Self { stream, state: TelnetState::Data })
@@ -486,8 +521,8 @@ enum BootstrapResult {
     SetAndVerified,
 }
 
-fn ensure_runtime_acinfo(ip: Ipv4Addr, cfg: &Config) -> io::Result<BootstrapResult> {
-    let mut telnet = TelnetSession::connect(ip, cfg)?;
+fn ensure_runtime_acinfo(ip: Ipv4Addr, expected_mac: &str, cfg: &Config) -> io::Result<BootstrapResult> {
+    let mut telnet = TelnetSession::connect(ip, expected_mac, cfg)?;
     telnet.login(cfg)?;
     telnet.enter_debug_shell(cfg.telnet_timeout)?;
     let before = telnet.command(GET_ACINFO_COMMAND, cfg.telnet_timeout)?;
@@ -549,7 +584,7 @@ fn process_ap(label: &str, mac: &str, cfg: &Config, fdb: &HashSet<String>, arp: 
     }
 
     log("INFO", &format!("{label} ({mac}) is online; checking runtime acinfo through Telnet at {ip}"));
-    match ensure_runtime_acinfo(ip, cfg) {
+    match ensure_runtime_acinfo(ip, mac, cfg) {
         Ok(BootstrapResult::AlreadyCorrect) => {
             log("INFO", &format!("{label} ({mac}): runtime acinfo already correct; no write performed"));
             state.bootstrapped = true;
@@ -684,6 +719,56 @@ mod tests {
         assert!(!SET_ACINFO_COMMAND.contains("set_val 0"));
     }
 
+    fn test_config(port: u16) -> (Config, PathBuf) {
+        let path = std::env::temp_dir().join(format!(
+            "a200g-ap-reconnectd-test-{}-{port}.arp",
+            std::process::id()
+        ));
+        fs::write(
+            &path,
+            format!(
+                "IP address HW type Flags HW address Mask Device\\n127.0.0.1 0x1 0x2 {} * lo\\n",
+                AP_DEVICES[0].1
+            ),
+        )
+        .unwrap();
+        (
+            Config {
+                telnet_port: port,
+                arp_table: path.clone(),
+                ..Config::default()
+            },
+            path,
+        )
+    }
+
+    #[test]
+    fn connected_telnet_peer_must_match_the_target_mac_before_login() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut one = [0u8; 1];
+            // The client must close on MAC mismatch without sending credentials.
+            assert_eq!(stream.read(&mut one).unwrap_or(0), 0);
+        });
+        let path = std::env::temp_dir().join(format!(
+            "a200g-ap-reconnectd-mismatch-{}-{port}.arp",
+            std::process::id()
+        ));
+        fs::write(
+            &path,
+            "IP address HW type Flags HW address Mask Device\\n127.0.0.1 0x1 0x2 10:19:65:20:3d:4f * lo\\n",
+        )
+        .unwrap();
+        let cfg = Config { telnet_port: port, arp_table: path.clone(), ..Config::default() };
+        let result = TelnetSession::connect(Ipv4Addr::LOCALHOST, AP_DEVICES[0].1, &cfg);
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::PermissionDenied);
+        server.join().unwrap();
+        let _ = fs::remove_file(path);
+    }
+
     fn read_telnet_line(stream: &mut TcpStream) -> io::Result<String> {
         let mut bytes = Vec::new();
         let mut one = [0u8; 1];
@@ -720,10 +805,11 @@ mod tests {
             assert_eq!(read_telnet_line(&mut stream).unwrap(), GET_ACINFO_COMMAND);
             stream.write_all(format!("\r\n{ACINFO_VALUE}\r\nroot@A200G:~#").as_bytes()).unwrap();
         });
-        let cfg = Config { telnet_port: port, ..Config::default() };
-        let result = ensure_runtime_acinfo(Ipv4Addr::LOCALHOST, &cfg).unwrap();
+        let (cfg, arp_file) = test_config(port);
+        let result = ensure_runtime_acinfo(Ipv4Addr::LOCALHOST, AP_DEVICES[0].1, &cfg).unwrap();
         assert!(matches!(result, BootstrapResult::SetAndVerified));
         server.join().unwrap();
+        let _ = fs::remove_file(arp_file);
     }
 
     #[test]
@@ -743,9 +829,10 @@ mod tests {
             assert_eq!(read_telnet_line(&mut stream).unwrap(), GET_ACINFO_COMMAND);
             stream.write_all(format!("\r\n{ACINFO_VALUE}\r\nroot@A200G:~#").as_bytes()).unwrap();
         });
-        let cfg = Config { telnet_port: port, ..Config::default() };
-        let result = ensure_runtime_acinfo(Ipv4Addr::LOCALHOST, &cfg).unwrap();
+        let (cfg, arp_file) = test_config(port);
+        let result = ensure_runtime_acinfo(Ipv4Addr::LOCALHOST, AP_DEVICES[0].1, &cfg).unwrap();
         assert!(matches!(result, BootstrapResult::AlreadyCorrect));
         server.join().unwrap();
+        let _ = fs::remove_file(arp_file);
     }
 }
