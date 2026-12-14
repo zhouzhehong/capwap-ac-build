@@ -54,6 +54,10 @@ jobs:
           test -s "$PATCH"
           test "$(wc -c < "$PATCH")" -eq 54755
 
+          cp "$GITHUB_WORKSPACE/tools/retire_a200g_ap_reconnectd.sh" "$SRC/tools/retire_a200g_ap_reconnectd.sh"
+          cp "$GITHUB_WORKSPACE/tests/test_a200g_rust_helper_retirement.sh" "$SRC/tests/test_a200g_rust_helper_retirement.sh"
+          chmod 755 "$SRC/tools/retire_a200g_ap_reconnectd.sh" "$SRC/tests/test_a200g_rust_helper_retirement.sh"
+
           echo "===== apply dual-AP C bootstrap ====="
           if patch --dry-run -l -p1 -d "$SRC" < "$PATCH"; then
             patch -l -p1 -d "$SRC" < "$PATCH"
@@ -84,6 +88,8 @@ jobs:
           python3 tools/check_ac_startup_integration.py
           bash tests/run_ac_process_lock.sh
           bash tests/test_capwap_ac_startup_migration.sh
+          sh tests/test_a200g_rust_helper_retirement.sh
+          sh -n tools/retire_a200g_ap_reconnectd.sh
           bash tests/run_a200g_rtk_peer_gate.sh
           bash tests/run_a200g_peer_l2.sh
           sh -n files/etc/init.d/capwap-ac

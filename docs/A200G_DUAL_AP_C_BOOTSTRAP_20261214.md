@@ -30,3 +30,15 @@ The existing C CAPWAP session identity remains the AP's six-byte hardware MAC. A
 The AP1/AP2 localhost Telnet regression, static integration checker, ASan, and UBSan are run in the build workflow. MIPS target compilation and the two RFC binary builds are checked by CI. These checks do not replace physical testing of both APs, including independent and simultaneous cold boot, AP reboot, AC reboot, and CAPWAP Join/Run/Echo behavior.
 
 The separate a200g-ap-reconnectd Rust daemon and its dedicated build/test workflows are removed after the C migration so there is one bootstrap owner for both APs.
+
+## Retiring the old on-device Rust service
+
+Removing the Rust source/build workflow from this branch does not by itself uninstall a Rust daemon that was already installed on an AC. After installing and restarting the new dual-AP C AC, first verify that both APs are being handled by the C process. Only then run `tools/retire_a200g_ap_reconnectd.sh` as root on the AC.
+
+The script targets only the legacy paths established by the former helper's init script and install instructions:
+
+- `/etc/init.d/a200g-ap-reconnectd` and its `S??` / `K??` rc.d links;
+- `/usr/sbin/a200g-ap-reconnectd`;
+- `/etc/a200g-ap-reconnectd.conf`.
+
+It stops and disables the exact service, requires `pidof` to verify the process is gone, then removes those files. If the service cannot be stopped, is still running, or process verification is unavailable, it fails closed and keeps the daemon executable/configuration. The script is deliberately separate from the AC startup migration so it cannot silently remove AP2's fallback before the new C AC has been verified.
