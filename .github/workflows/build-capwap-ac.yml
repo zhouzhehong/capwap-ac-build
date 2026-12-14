@@ -672,6 +672,27 @@ jobs:
           python3 "$SRC/tools/check_a200g_integration.py"
           echo "PASS: fail-closed L2 identity, teardown race, and MAC-only Type 65009 guards"
 
+      - name: apply-a200g-dual-ap-c-bootstrap
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          PATCH="tools/a200g-two-ap-bootstrap.patch"
+          test -s "$PATCH"
+          echo "751da1fa2350083f10bf1d3b7ae5613e308dfb34a73f211732987d0528469dee  $PATCH" | sha256sum -c -
+          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -s -p1 -d "$SRC" < "$PATCH"
+            echo "PATCHED: AP1 and AP2 runtime acinfo bootstrap now share the C implementation"
+          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+            echo "PASS: dual-AP C bootstrap patch is already applied"
+          else
+            echo "FAIL: dual-AP C bootstrap patch does not match the audited source tree"
+            exit 1
+          fi
+          grep -Fq '</A200G_BOOTSTRAP_AP2_ADDRESS> 192.168.122.245' "$SRC/config.ac"
+          grep -Fq '</A200G_BOOTSTRAP_AP2_MAC> 10:19:65:1f:f1:b0' "$SRC/config.ac"
+          echo "PASS: AP2 C bootstrap endpoint remains pinned to its DHCP reservation and MAC"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
