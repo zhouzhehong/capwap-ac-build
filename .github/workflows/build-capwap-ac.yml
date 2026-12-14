@@ -52,7 +52,7 @@ jobs:
           test -s "$SRC/A200GBootstrap.c"
           test -s "$SRC/Makefile"
           test -s "$PATCH"
-          test "$(wc -c < "$PATCH")" -eq 54753
+          test "$(wc -c < "$PATCH")" -eq 54755
 
           echo "===== apply dual-AP C bootstrap ====="
           if patch --dry-run -l -p1 -d "$SRC" < "$PATCH"; then

@@ -997,7 +997,8 @@ diff -ruN capwap-source-head/tests/test_a200g_bootstrap_telnet.c capwap-source-d
          return 45;
      }
 @@ -380,19 +390,23 @@
-     if (A200GValidateAcinfo("0;")) return 64;     if (A200GValidateAcinfo("1;not-an-ip;")) return 65;
+     if (A200GValidateAcinfo("0;")) return 64;
+     if (A200GValidateAcinfo("1;not-an-ip;")) return 65;
      if (A200GValidateAcinfo("1;192.168.122.2;extra")) return 66;
 -    if (A200GBootstrapConfigure("127.0.0.1", "10:19:65:20:3d:4f", 23, "admin", "1;$(id);"))
 +    if (A200GBootstrapConfigure("127.0.0.1", "10:19:65:20:3d:4f",
