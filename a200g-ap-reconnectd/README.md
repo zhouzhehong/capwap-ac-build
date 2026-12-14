@@ -8,8 +8,8 @@ machine and session code remain untouched.
 
 It watches only these two AP identities:
 
-- AP 1: `10:19:65:1F:F1:80`
-- AP 2: `10:19:65:20:3D:4F`
+- AP 1: `10:19:65:20:3D:4F`
+- AP 2: `10:19:65:1F:F1:B0`
 
 Every second it reads Linux bridge FDB entries (`bridge fdb show`) and the
 kernel ARP table (`/proc/net/arp`). It matches those two MAC addresses exactly,
