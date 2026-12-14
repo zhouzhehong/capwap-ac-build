@@ -44,7 +44,7 @@ jobs:
           PATCH="$GITHUB_WORKSPACE/tools/a200g-two-ap-bootstrap.patch"
           echo "SOURCE_DIR=$SRC"
           echo "PATCH_FILE=$PATCH"
-          ls -la "$SRC" | head -35
+          ls -la "$SRC" | sed -n '1,35p'
           find "$SRC" -maxdepth 2 -type f \( -name A200GBootstrap.c -o -name Makefile -o -name config.ac \) -print
           ls -l "$PATCH" || true
           wc -c "$PATCH" || true
