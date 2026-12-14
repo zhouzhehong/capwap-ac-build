@@ -20,10 +20,19 @@ ARP table, and probes TCP/23 only on those addresses. It will not use a stale
 remembered IP if the MAC-to-IP mapping disappears. It does not perform ping
 sweeps, subnet scans, or arbitrary IP probing.
 
-When a matching AP's Telnet service becomes reachable, the daemon logs in,
-executes `debugshell`, waits for the underlying Unix-shell prompt, and only then
-runs the CMO commands. The ordinary H3C CLI prompt is not accepted as proof
-that `debugshell` has been entered.
+When AP 2's Telnet service becomes reachable, the daemon opens TCP/23 and
+re-reads the kernel ARP table for that exact IPv4 address. It sends no username,
+password, or CMO command unless the current neighbor MAC still equals AP 2's
+configured MAC. If the mapping changed or is missing, the connection is closed
+and retried later. This check narrows the ARP-snapshot/connect race; because
+normal TCP connects by IPv4 rather than pinning an Ethernet destination, the
+helper is intended for AP 2's current unique management address, not for two
+APs sharing one management IPv4.
+
+After the MAC check succeeds, the daemon logs in, executes `debugshell`, waits
+for the underlying Unix-shell prompt, and only then runs the CMO commands. The
+ordinary H3C CLI prompt is not accepted as proof that `debugshell` has been
+entered.
 
 ```sh
 debugshell
