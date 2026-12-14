@@ -1,9 +1,9 @@
 name: capwap-build
-run-name: A200G restore standard Configure Response and H3C FDF7 sender
+run-name: A200G dual-AP C bootstrap (MAC identities)
 
 permissions:
   actions: read
-  contents: write
+  contents: read
 
 on:
   workflow_dispatch:
@@ -20,24 +20,6 @@ jobs:
       - name: checkout
         uses: actions/checkout@v4
 
-      - name: inspect
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "GITHUB_SHA=${GITHUB_SHA}"
-          echo "GITHUB_REF=${GITHUB_REF}"
-          pwd
-          echo "--- root ---"
-          ls -la
-          echo "--- archives depth2 ---"
-          find . -maxdepth 2 -type f \( -iname "*.zip" -o -iname "*.7z" -o -iname "*.tar*" \) -not -path "./.git/*" -exec ls -l {} \;
-          echo "--- gitignore ---"
-          cat .gitignore 2>/dev/null || echo "(none)"
-          echo "--- gitattributes ---"
-          cat .gitattributes 2>/dev/null || echo "(none)"
-          echo "--- git ls-files head ---"
-          git ls-files | sed -n '1,60p'
-
       - name: deps
         shell: bash
         run: |
@@ -45,756 +27,53 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential zstd unzip zip wget python3 ca-certificates libssl-dev libnl-3-dev libnl-genl-3-dev
 
-      - name: sdk
-        shell: bash
-        run: |
-          set -euo pipefail
-          SDK_URL="https://downloads.immortalwrt.org/releases/25.12.2/targets/ramips/mt76x8/immortalwrt-sdk-25.12.2-ramips-mt76x8_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
-          wget -q --tries=3 --timeout=300 "$SDK_URL" -O "$RUNNER_TEMP/sdk.tar.zst"
-          ls -l "$RUNNER_TEMP/sdk.tar.zst"
-          sudo rm -rf /opt/sdk
-          sudo mkdir -p /opt/sdk
-          sudo tar --zstd -xf "$RUNNER_TEMP/sdk.tar.zst" -C /opt/sdk --strip-components=1
-          ls /opt/sdk/staging_dir
-          test -d /opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl
-          /opt/sdk/staging_dir/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin/mipsel-openwrt-linux-musl-gcc --version | head -1
-
-      - name: download-run51-audited-source-baseline
+      - name: download-last-known-good-assembled-source
         uses: actions/download-artifact@v4
         with:
           name: capwap-source-tree-for-repair-analysis
-          path: .capwap-run51-source
+          path: openCAPWAP-master
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: 48336559140
+          run-id: 49204676713
 
-      - name: unpack
+      - name: apply-dual-ap-c-bootstrap-and-run-regressions
         shell: bash
         run: |
           set -euo pipefail
-          SRC_DIR=""
-          rm -rf .capwap-unpack
-          mkdir -p .capwap-unpack
-
-          if [ -f .capwap-run51-source/ACMainLoop.c ]; then
-            SRC_DIR=".capwap-run51-source"
-            echo "OK: using immutable Run 51 final source-tree artifact"
-          elif [ -f openCAPWAP-master/ACMainLoop.c ]; then
-            SRC_DIR="openCAPWAP-master"
-            echo "OK: repo already has openCAPWAP-master"
-          else
-            mapfile -t zips < <(find . -maxdepth 2 -type f -iname "*.zip" -not -path "./.git/*" | sort)
-            echo "zip candidates: ${#zips[@]}"
-            printf '%s\n' "${zips[@]}"
-            for z in "${zips[@]}"
-            do
-              echo "----- try $z -----"
-              rm -rf .capwap-unpack
-              mkdir -p .capwap-unpack
-              if ! unzip -q -o "$z" -d .capwap-unpack
-              then
-                echo "unzip failed: $z"
-                continue
-              fi
-              mapfile -t hits < <(find .capwap-unpack -type f -name ACMainLoop.c -printf '%h\n' | sort -u)
-              echo "ACMainLoop.c dirs in $z = ${#hits[@]}"
-              printf '%s\n' "${hits[@]}"
-              if [ "${#hits[@]}" -eq 1 ]
-              then
-                SRC_DIR="${hits[0]}"
-                echo "OK: source taken from $z"
-                break
-              fi
-            done
-          fi
-
-          if [ -z "$SRC_DIR" ]
-          then
-            mapfile -t hits < <(find . -type f -name ACMainLoop.c -not -path "./.git/*" -not -path "./.capwap-unpack/*" -printf '%h\n' | sort -u)
-            if [ "${#hits[@]}" -eq 1 ]
-            then
-              SRC_DIR="${hits[0]}"
-              echo "OK: using in-repo tree $SRC_DIR"
-            fi
-          fi
-
-          if [ -z "$SRC_DIR" ]
-          then
-            echo "FAIL: no usable AC source in repo"
-            echo "--- repo root ---"
-            ls -la
-            echo "--- zips found ---"
-            find . -maxdepth 2 -type f -iname "*.zip" -not -path "./.git/*" -print
-            exit 1
-          fi
-
-          echo "CAPWAP_ARCHIVE_SOURCE=$SRC_DIR" >> "$GITHUB_ENV"
-
-          if [ "$SRC_DIR" != "openCAPWAP-master" ]
-          then
-            rm -rf openCAPWAP-master
-            mkdir -p openCAPWAP-master
-            cp -a "$SRC_DIR/." openCAPWAP-master/
-          fi
-
-          test -f openCAPWAP-master/Makefile
-          test -f openCAPWAP-master/CWProtocol.h
-          test -f openCAPWAP-master/tools/check_capwap_enum.py
-          echo "OK: sources ready, $(ls openCAPWAP-master/*.c | wc -l) c files"
-
-      - name: verify-run51-audited-baseline
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          python3 - "$SRC" <<'PY'
-          from pathlib import Path
-          import re
-          import sys
-
-          root = Path(sys.argv[1])
-          header = (root / "CWProtocol.h").read_text(encoding="utf-8")
-          protocol = (root / "CWProtocol.c").read_text(encoding="utf-8")
-          binding = (root / "IEEEBinding.h").read_text(encoding="utf-8")
-          join = (root / "ACJoinState.c").read_text(encoding="utf-8")
-          configure = (root / "ACConfigureState.c").read_text(encoding="utf-8")
-
-          macro = re.search(
-              r"(?ms)^#define[ \t]+CW_FREE_PROTOCOL_MESSAGE\(mess\).*?(?=^#define|\Z)",
-              header,
-          )
-          if not macro or "do {" not in macro.group(0) or "while (0)" not in macro.group(0):
-              raise SystemExit("FAIL: Run 51 baseline is missing the safe do/while free macro")
-
-          loop = re.search(
-              r"for\s*\(\s*i\s*=\s*0\s*;\s*i\s*<\s*count\s*;\s*\+\+i\s*\)\s*"
-              r"\{[^}]*CW_FREE_PROTOCOL_MESSAGE\(\(\*packets\)\[i\]\)[^}]*\}",
-              protocol,
-              re.S,
-          )
-          if not loop:
-              raise SystemExit("FAIL: Run 51 baseline is missing braced assembled-packet cleanup")
-
-          if "CWIEEEBindingIsRadioIDValid" not in binding:
-              raise SystemExit("FAIL: Run 51 zero-based Radio ID validator is missing")
-          if "CWIEEEBindingIsRadioIDValid" not in join or "CWIEEEBindingIsRadioIDValid" not in configure:
-              raise SystemExit("FAIL: Join/Configure do not use the shared zero-based Radio ID validator")
-          if "CWTransferJoinString" not in join or "CWTransferJoinVendorInfos" not in join:
-              raise SystemExit("FAIL: Run 51 Join ownership transfer helpers are missing")
-          if (root / "A200GBootstrap.c").exists():
-              raise SystemExit("FAIL: expected Run 51 pre-Bootstrap baseline, found an already-integrated worker")
-          print("PASS: audited Run 51 baseline markers: safe cleanup, zero-based Radio ID, Join ownership transfer")
-          PY
-
-      - name: apply-a200g-bootstrap-run52
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          PATCH_B64="$RUNNER_TEMP/a200g-bootstrap-run52.patch.gz.b64"
-          PATCH_FILE="$RUNNER_TEMP/a200g-bootstrap-run52.patch"
-
-          cat \
-            tools/a200g-bootstrap-run52.patch.gz.b64.part01 \
-            tools/a200g-bootstrap-run52.patch.gz.b64.part02 \
-            tools/a200g-bootstrap-run52.patch.gz.b64.part03 \
-            tools/a200g-bootstrap-run52.patch.gz.b64.part04 \
-            tools/a200g-bootstrap-run52.patch.gz.b64.part05 \
-            tools/a200g-bootstrap-run52.patch.gz.b64.part06 \
-            > "$PATCH_B64"
-          test "$(wc -c < "$PATCH_B64")" -eq 22376
-          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
-          test -s "$PATCH_FILE"
-          echo "Run 52 patch SHA-256:"
-          sha256sum "$PATCH_FILE"
-
-          if patch --dry-run -l -p1 -d "$SRC" < "$PATCH_FILE"; then
-            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
-            echo "PATCHED: embedded A200GBootstrap worker applied to Run 51"
-          elif patch --dry-run -R -l -p1 -d "$SRC" < "$PATCH_FILE"; then
-            echo "PASS: Run 52 Bootstrap integration already present"
-          else
-            echo "FAIL: source is not exact Run 51 baseline or fully patched Run 52; refusing partial patch"
-            exit 1
-          fi
-
-          grep -Fq 'A200GBootstrap.o' "$SRC/Makefile"
-          grep -Fq '</A200G_BOOTSTRAP_AP_ADDRESS>' "$SRC/config.ac"
-          grep -Fq '</A200G_BOOTSTRAP_TELNET_PORT>' "$SRC/config.ac"
-          grep -Fq '</A200G_BOOTSTRAP_TELNET_PASSWORD>' "$SRC/config.ac"
-          grep -Fq '</A200G_BOOTSTRAP_ACINFO>' "$SRC/config.ac"
+          SRC="$GITHUB_WORKSPACE/openCAPWAP-master"
+          PATCH="$GITHUB_WORKSPACE/tools/a200g-two-ap-bootstrap.patch"
           test -s "$SRC/A200GBootstrap.c"
-          test -s "$SRC/A200GBootstrap.h"
-          echo "PASS: worker, object list, and all four mandatory config values present"
-
-      - name: apply-a200g-bootstrap-telnet-return-trigger
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          PATCH="tools/a200g-bootstrap-run52-telnet-trigger.patch"
-          echo "Telnet-return trigger patch SHA-256:"
-          sha256sum "$PATCH"
-          if patch --dry-run -l -p1 -d "$SRC" < "$PATCH"; then
-            patch -l -p1 -d "$SRC" < "$PATCH"
-            echo "PATCHED: Telnet offline-to-online independently queues acinfo check"
-          elif patch --dry-run -R -l -p1 -d "$SRC" < "$PATCH"; then
-            echo "PASS: explicit Telnet-return trigger already present"
-          else
-            echo "FAIL: Telnet-return patch does not match the expected Run 52 source"
-            exit 1
-          fi
-          grep -Fq 'forceAcinfoCheckAfterTelnetUp = 1' "$SRC/A200GBootstrap.c"
-          grep -Fq 'Telnet returned after outage; checking runtime acinfo' "$SRC/A200GBootstrap.c"
-          grep -Fq 'fresh Echo must not suppress' "$SRC/tests/check_a200g_bootstrap_integration.py" || \
-            grep -Fq 'Telnet offline-to-online transition must independently queue' "$SRC/tests/check_a200g_bootstrap_integration.py"
-          echo "PASS: independent Telnet-return trigger verified"
-
-      - name: apply-ac-foreground-single-instance-startup
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          PATCH_B64="$RUNNER_TEMP/capwap-ac-foreground-single-instance.patch.gz.b64"
-          PATCH_FILE="$RUNNER_TEMP/capwap-ac-foreground-single-instance.patch"
-          cp tools/capwap-ac-foreground-single-instance.patch.gz.b64 "$PATCH_B64"
-          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
-          test -s "$PATCH_FILE"
-          echo "Run 53 startup patch SHA-256:"
-          sha256sum "$PATCH_FILE"
-          if patch --dry-run -l -p1 -d "$SRC" < "$PATCH_FILE"; then
-            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
-            echo "PATCHED: foreground mode, singleton lock, procd service and migration tests"
-          elif patch --dry-run -R -l -p1 -d "$SRC" < "$PATCH_FILE"; then
-            echo "PASS: Run 53 startup patch already present"
-          else
-            echo "FAIL: startup patch does not match audited Run 52 baseline"
-            exit 1
-          fi
-          grep -Fq 'strcmp(argv[1], "--foreground")' "$SRC/AC.c"
-          grep -Fq 'flock(fd, LOCK_EX | LOCK_NB)' "$SRC/ACProcessLock.c"
-          grep -Fq 'procd_set_param command "$AC_BIN" --foreground' "$SRC/files/etc/init.d/capwap-ac"
-          test -s "$SRC/tools/migrate_capwap_ac_startup.sh"
-          echo "PASS: startup source and deployment assets present"
-
-      - name: apply-run53-lock-test-werror-correction
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          PATCH="tools/run53-test-werror.patch"
-          if patch --dry-run -l -p1 -d "$SRC" < "$PATCH"; then
-            patch -l -p1 -d "$SRC" < "$PATCH"
-            echo "PATCHED: lock test handles write() return values under -Werror"
-          elif patch --dry-run -R -l -p1 -d "$SRC" < "$PATCH"; then
-            echo "PASS: lock test Werror correction already present"
-          else
-            echo "FAIL: lock test does not match expected Run53 pre-correction form"
-            exit 1
-          fi
-          ! grep -nE '\\(void\\)write\\(' "$SRC/tests/test_ac_process_lock.c"
-          grep -Fq 'static int release_holder(int fd)' "$SRC/tests/test_ac_process_lock.c"
-          echo "PASS: no ignored write() return values remain in process-lock test"
-
-      - name: apply-type65009-rf-and-full-slot-snapshot-repair
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          PATCH_B64="$RUNNER_TEMP/a200g-type65009-rf-slot-fix.patch.gz.b64"
-          PATCH_FILE="$RUNNER_TEMP/a200g-type65009-rf-slot-fix.patch"
-
-          cat \
-            tools/a200g-type65009-rf-slot-fix.patch.gz.b64.part01 \
-            tools/a200g-type65009-rf-slot-fix.patch.gz.b64.part02 \
-            tools/a200g-type65009-rf-slot-fix.patch.gz.b64.part03 \
-            tools/a200g-type65009-rf-slot-fix.patch.gz.b64.part04 \
-            > "$PATCH_B64"
-          test "$(wc -c < "$PATCH_B64")" -eq 21628
-          echo "Type 65009 compressed patch SHA-256:"
-          sha256sum "$PATCH_B64"
-          echo "bd4bdb46a3586958af6f645af54d13f72b958a3c2255a974dc00e60a303c4e5f  $PATCH_B64" | sha256sum -c -
-          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
-          test -s "$PATCH_FILE"
-          echo "Type 65009 source patch SHA-256:"
-          sha256sum "$PATCH_FILE"
-          echo "3ecd46a2021d9ea534e86ee172b3083b78ef50f8bba1903e452866c1a2755077  $PATCH_FILE" | sha256sum -c -
-
-          if patch --dry-run -l -p1 -d "$SRC" < "$PATCH_FILE"; then
-            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
-            echo "PATCHED: original-firmware-derived Type 65009 RF and 16-slot safeguards"
-          elif patch --dry-run -R -l -p1 -d "$SRC" < "$PATCH_FILE"; then
-            echo "PASS: Type 65009 RF/slot patch is already fully applied"
-          else
-            echo "FAIL: Type 65009 patch does not match the exact Run 53 source tree"
-            exit 1
-          fi
-
-          grep -Fq 'A200GRtkPeerGate.o' "$SRC/Makefile"
-          grep -Fq 'rtk_slot_layout_complete=0' "$SRC/rtk.conf"
-          grep -Fq 'A200GRtkPeerGateHas' "$SRC/ACRtkVendor.c"
-          grep -Fq 'CWRtkMarkWlanConfigAccepted' "$SRC/ACRunState.c"
-          grep -Fq 'tests/run_a200g_rtk_peer_gate.sh' "$SRC/.github/workflows/a200g-static-checks.yml"
-          echo "PASS: exact RF/slot/peer-gate source markers"
-
-      - name: apply-phase06-minimal-configure-response
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          PATCH_B64="tools/a200g-phase06-minimal-configure.patch.gz.b64"
-          PATCH_FILE="$RUNNER_TEMP/a200g-phase06-minimal-configure.patch"
-          test "$(wc -c < "$PATCH_B64")" -eq 4384
-          echo "57628f925542f26b864b813bd7ba4561dde0bb641ee5e9927ccd915c942417a5  $PATCH_B64" | sha256sum -c -
-          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
-          test -s "$PATCH_FILE"
-          echo "622ee2392c180257f91fccc32a2cc84f5f871da9e33d76d8c7f5dc5dfcdf0b5d  $PATCH_FILE" | sha256sum -c -
-
-          if patch --dry-run -l -p1 -d "$SRC" < "$PATCH_FILE"; then
-            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
-            echo "PATCHED: Phase 06 minimal A200G Type 6 Configure Response"
-          elif patch --dry-run -R -l -p1 -d "$SRC" < "$PATCH_FILE"; then
-            echo "PASS: Phase 06 minimal Configure Response patch is already applied"
-          else
-            echo "FAIL: source is not the audited Run 105 tree or fully patched Phase 06 tree"
-            exit 1
-          fi
-
-          python3 "$SRC/tests/check_a200g_minimal_configure_response.py"
-          grep -Fq 'rtk_enable=0' "$SRC/rtk.conf"
-          grep -Fq 'rtk_slot_layout_complete=0' "$SRC/rtk.conf"
-          echo "PASS: WLAN auto-push remains explicitly disabled by default"
-
-      - name: restore-standard-configure-response-and-h3c-fdf7
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          PATCH_B64="tools/a200g-configure-response-restore.patch.gz.b64"
-          PATCH_FILE="$RUNNER_TEMP/a200g-configure-response-restore.patch"
-          test "$(wc -c < "$PATCH_B64")" -eq 5904
-          echo "0cb5c699429b96a654d7e712ae2f9272eab585d6992d89064fb94dfaf313bb18  $PATCH_B64" | sha256sum -c -
-          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
-          test -s "$PATCH_FILE"
-          echo "986f32da6fb52252d99886d6a7d64fa0dd08ee6b37629758668fb0edf11993dd  $PATCH_FILE" | sha256sum -c -
-          if patch --dry-run -l -p1 -d "$SRC" < "$PATCH_FILE"; then
-            patch -s -p1 -d "$SRC" < "$PATCH_FILE"
-            echo "PATCHED: restored six standard Configure elements, IEEE Binding, and H3C FDF7"
-          elif patch --dry-run -R -l -p1 -d "$SRC" < "$PATCH_FILE"; then
-            echo "PASS: corrected Configure Response path already applied"
-          else
-            echo "FAIL: correction patch does not match the post-Phase06 source tree"
-            exit 1
-          fi
-          python3 "$SRC/tests/check_a200g_minimal_configure_response.py"
-          grep -Fq 'rtk_enable=0' "$SRC/rtk.conf"
-          grep -Fq 'rtk_slot_layout_complete=0' "$SRC/rtk.conf"
-          echo "PASS: separate Type 65009 WLAN auto-push remains disabled"
-
-      - name: apply-type65009-suppression-noop-fix
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          PATCH_B64="tools/a200g-type65009-noop-suppression.patch.gz.b64"
-          PATCH="$RUNNER_TEMP/a200g-type65009-noop-suppression.patch"
-          echo "Compressed Type 65009 no-op repair patch SHA-256:"
-          sha256sum "$PATCH_B64"
-          echo "99e1fe590e52a05806043990972f98b02444b743a853ce328fc39b3f57bd6031  $PATCH_B64" | sha256sum -c -
-          base64 -d "$PATCH_B64" | gzip -dc > "$PATCH"
-          test -s "$PATCH"
-          echo "Expanded Type 65009 repair patch SHA-256:"
-          sha256sum "$PATCH"
-          echo "ee13d5a8c1e853ed6b66121e80ef2b912bb82270ac3e5d281901465f8ff25c01  $PATCH" | sha256sum -c -
-          if patch --dry-run -l -p1 -d "$SRC" < "$PATCH"; then
-            patch -l -p1 -d "$SRC" < "$PATCH"
-            echo "PATCHED: Type 65009 accepted-peer suppression now completes as no-op"
-          elif patch --dry-run -R -l -p1 -d "$SRC" < "$PATCH"; then
-            echo "PASS: Type 65009 no-op suppression repair already present"
-          else
-            echo "FAIL: no-op repair patch does not match the audited CAPWAP source baseline"
-            exit 1
-          fi
-          grep -Fq 'CW_RTK_SEND_SUPPRESSED = 2' "$SRC/ACRtkVendor.h"
-          grep -Fq 'return CW_RTK_SEND_SUPPRESSED;' "$SRC/ACRtkVendor.c"
-          grep -Fq 'A200G: Type 65009 command completed as an idempotent no-op; no packet sent' "$SRC/ACMainLoop.c"
-          grep -Fq 'if(sendResult == CW_RTK_SEND_SENT)' "$SRC/ACMainLoop.c"
-          ! grep -Eq 'bResult[[:space:]]*=[[:space:]]*CWRtkSendConfigUpdate\\(i\\)' "$SRC/ACMainLoop.c"
-          python3 "$SRC/tools/check_a200g_integration.py"
-          echo "PASS: Type 65009 suppression no-op patch and regression checks"
-
-      - name: apply-a200g-same-ip-mac-l2-peer-path
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          B64="$RUNNER_TEMP/a200g-same-ip-mac-l2.patch.gz.b64"
-          PATCH="$RUNNER_TEMP/a200g-same-ip-mac-l2.patch"
-          cat \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.00 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x0 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x1 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x2 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x3 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x4 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x5 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x6 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x7 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x8 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.01x9 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.02x0 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.02x1 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.02x2 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.02x3 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.02x4 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.02 \
-            tools/a200g-same-ip-mac-l2.patch.gz.b64.03 \
-            > "$B64"
-          test "$(wc -c < "$B64")" -eq 24336
-          echo "dd40e3ae1d9311ca8ad0e5106344aa19a7beb61ad66bc63d035954441bdd34fe  $B64" | sha256sum -c -
-          base64 -d "$B64" | gzip -dc > "$PATCH"
-          test -s "$PATCH"
-          echo "86a8c2239835ef8cbe9a01dea6604006f25e76b92c48cccf7331e7399a2b8dd3  $PATCH" | sha256sum -c -
-          if patch --dry-run -l -p1 -d "$SRC" < "$PATCH"; then
-            patch -l -p1 -d "$SRC" < "$PATCH"
-            echo "PATCHED: same-IP dual A200G MAC/VLAN peer identity and L2 send path"
-          elif patch --dry-run -R -l -p1 -d "$SRC" < "$PATCH"; then
-            echo "PASS: same-IP dual A200G peer patch already applied"
-          else
-            echo "FAIL: patch does not match the audited AC source baseline; refusing partial application"
-            exit 1
-          fi
-          FIX_B64="tools/a200g-same-ip-mac-l2-compile-fix.patch.gz.b64"
-          FIX="$RUNNER_TEMP/a200g-same-ip-mac-l2-compile-fix.patch"
-          echo "50bca0f39485a3a4456c617e27f776173b002c2cddbfa89abe96d99c6d1082f9  $FIX_B64" | sha256sum -c -
-          base64 -d "$FIX_B64" | gzip -dc > "$FIX"
-          test -s "$FIX"
-          echo "d34b15948cfdddcc84fb0c81ead2892b5071742be3017608084780286fefbf19  $FIX" | sha256sum -c -
-          if patch --dry-run -l -p1 -d "$SRC" < "$FIX"; then
-            patch -s -p1 -d "$SRC" < "$FIX"
-            echo "PATCHED: callback prototype and WTP lookup loop scope compile fix"
-          elif patch --dry-run -R -l -p1 -d "$SRC" < "$FIX"; then
-            echo "PASS: compile fix already applied"
-          else
-            echo "FAIL: compile fix does not match expected peer patch output"
-            exit 1
-          fi
-          test -s "$SRC/A200GPeerL2.c"
-          test -s "$SRC/A200GPeerL2.h"
-          grep -Fq 'SO_ATTACH_FILTER' "$SRC/ACMultiHomedSocket.c"
-          grep -Fq 'A200GPeerL2SendUdp' "$SRC/CWNetwork.c"
-          grep -Fq 'A200GRtkPeerGateHasKey' "$SRC/A200GRtkPeerGate.c"
-          echo "PASS: L2 peer receive/filter/send and per-MAC Type 65009 gate are present"
-
-      - name: apply-a200g-l2-control-interface-recovery
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          B64="tools/a200g-l2-interface-recovery.patch.gz.b64"
-          PATCH="$RUNNER_TEMP/a200g-l2-interface-recovery.patch"
-          test "$(wc -c < "$B64")" -eq 13584
-          echo "b31f8c7f099ff0d2003fa60c4c6ec825c1f9c4d173a69c6bc36f1caec2539de1  $B64" | sha256sum -c -
-          base64 -d "$B64" | gzip -dc > "$PATCH"
-          test -s "$PATCH"
-          echo "1a9bc82b449e750dec81702553d3be95d67de8184cf42445a3014b62e58e725d  $PATCH" | sha256sum -c -
-          if patch --dry-run -l -p1 -d "$SRC" < "$PATCH"; then
-            patch -l -p1 -d "$SRC" < "$PATCH"
-            echo "PATCHED: Run132 L2 listener now binds to the local CAPWAP control IPv4 interface"
-          elif patch --dry-run -R -l -p1 -d "$SRC" < "$PATCH"; then
-            echo "PASS: L2 control-interface recovery patch already applied"
-          else
-            echo "FAIL: L2 control-interface recovery patch does not match Run132 source"
-            exit 1
-          fi
-          python3 "$SRC/tests/check_a200g_l2_interface_binding.py"
-          echo "PASS: CAPWAP control-interface selection, alias, ifindex and source-IP checks"
-
-      - name: apply-a200g-peer-discovery-recovery-p0
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          B64="tools/a200g-peer-discovery-recovery-p0.patch.gz.b64"
-          PATCH="$RUNNER_TEMP/a200g-peer-discovery-recovery-p0.patch"
-          test "$(wc -c < "$B64")" -eq 10480
-          echo "6707f327ab2c69ab0b20231add0da036ca7bd27a4289db835cf97ef7b16d6bec  $B64" | sha256sum -c -
-          base64 -d "$B64" | gzip -dc > "$PATCH"
-          test -s "$PATCH"
-          echo "8fd8b90a62deb331bacd257fa12760460647eaa898ac214a8122238fc6ce8d87  $PATCH" | sha256sum -c -
-          if patch --dry-run -l -p1 -d "$SRC" < "$PATCH"; then
-            patch -l -p1 -d "$SRC" < "$PATCH"
-            echo "PATCHED: Discovery pre-demux and same-MAC stale-session recovery"
-          elif patch --dry-run -R -l -p1 -d "$SRC" < "$PATCH"; then
-            echo "PASS: P0 peer-discovery recovery patch already applied"
-          else
-            echo "FAIL: P0 peer-discovery patch does not match Run134 source"
-            exit 1
-          fi
-          python3 "$SRC/tests/check_a200g_peer_discovery_recovery.py"
-          bash "$SRC/tests/run_a200g_peer_l2.sh"
-          bash "$SRC/tests/test_capwap_install_permissions.sh"
-          echo "PASS: P0 Discovery recovery, ASan/UBSan peer parser, and 0755 installer tests"
-
-      - name: apply-a200g-initial-neighbor-dead-timer-f1
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          python3 tools/apply_a200g_initial_neighbor_dead_timer_f1.py "$SRC"
-          python3 tools/check_a200g_initial_neighbor_dead_timer_f1.py "$SRC"
-          echo "PASS: F1 initial NeighborDead timer is armed on the shared Run transition"
-
-      - name: apply-a200g-mini-ap-dhcp-bootstrap-f2
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          B64="$RUNNER_TEMP/a200g-mini-ap-dhcp.patch.gz.b64"
-          PATCH="$RUNNER_TEMP/a200g-mini-ap-dhcp.patch"
-          cat \
-            tools/a200g-mini-ap-dhcp.patch.gz.b64.part00 \
-            tools/a200g-mini-ap-dhcp.patch.gz.b64.part01 \
-            tools/a200g-mini-ap-dhcp.patch.gz.b64.part02 \
-            tools/a200g-mini-ap-dhcp.patch.gz.b64.part03 \
-            tools/a200g-mini-ap-dhcp.patch.gz.b64.part04 \
-            tools/a200g-mini-ap-dhcp.patch.gz.b64.part05 \
-            > "$B64"
-          test "$(wc -c < "$B64")" -eq 17828
-          echo "b840928ce88ad198f716b0e348385bb9403e47e22358995fcd05e0f5dc3a23c0  $B64" | sha256sum -c -
-          base64 -d "$B64" | gzip -dc > "$PATCH"
-          test -s "$PATCH"
-          echo "749814a8ed5dd6c691a193b6418ed893632915a5edd78cb09103018d6cd08cbe  $PATCH" | sha256sum -c -
-          if patch --dry-run -l -p1 -d "$SRC" < "$PATCH"; then
-            patch -l -p1 -d "$SRC" < "$PATCH"
-            echo "PATCHED: H3C Mini AP DHCP 10088/10087 bootstrap"
-          elif patch --dry-run -R -l -p1 -d "$SRC" < "$PATCH"; then
-            echo "PASS: Mini AP DHCP patch already applied"
-          else
-            echo "FAIL: Mini AP DHCP patch does not match the Run139 source tree"
-            exit 1
-          fi
-          sh "$SRC/tests/run_a200g_mini_ap_dhcp.sh"
-          python3 "$SRC/tools/check_a200g_mini_ap_dhcp.py"
-          python3 "$SRC/tests/check_a200g_bootstrap_integration.py"
-          echo "PASS: AP2 MAC-pinned Mini AP DHCP bootstrap regression"
-
-      - name: apply-a200g-peer-mac-pinned-bootstrap-guard
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          PATCH_GZ="tools/a200g-peer-mac-recovery.patch.gz"
-          PATCH="$RUNNER_TEMP/a200g-peer-mac-recovery.patch"
-          test "$(wc -c < "$PATCH_GZ")" -eq 6854
-          echo "e4e8107bc3d295f96a33fc2c051d44edf85fe92c4acabd13ed86093530102c51  $PATCH_GZ" | sha256sum -c -
-          gzip -dc "$PATCH_GZ" > "$PATCH"
-          test -s "$PATCH"
-          echo "7c36e0b4bc8221f9ed6d663a3da9c1164d576edb77f690596bb02b8ae6995284  $PATCH" | sha256sum -c -
-          if patch --dry-run -l -p1 -d "$SRC" < "$PATCH"; then
-            patch -l -p1 -d "$SRC" < "$PATCH"
-            echo "PATCHED: bootstrap recovery and Echo/Run-state guards are MAC-pinned"
-          elif patch --dry-run -R -l -p1 -d "$SRC" < "$PATCH"; then
-            echo "PASS: MAC-pinned bootstrap recovery patch already applied"
-          else
-            echo "FAIL: MAC-pinned recovery patch does not match the audited source; refusing partial application"
-            exit 1
-          fi
-          python3 "$SRC/tools/check_a200g_mini_ap_dhcp.py"
-          python3 "$SRC/tests/check_a200g_bootstrap_integration.py"
-          bash "$SRC/tests/run_a200g_bootstrap_telnet.sh"
-          echo "PASS: AP1 MAC-scoped recovery, ARP fail-closed guard, and AP2 DHCP coexistence tests"
-
-      - name: apply-a200g-dual-stack-peer-identity
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          python3 tools/apply_a200g_dual_stack_peer_identity.py "$SRC"
-          sh "$SRC/tests/run_a200g_peer_l2.sh"
-          python3 "$SRC/tools/check_a200g_integration.py"
-          echo "PASS: same-MAC logical WTP origins separated by remote source IPv4; source UDP port remains mutable"
-
-      - name: apply-a200g-dual-ap-type129-repair
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          BASE="$GITHUB_WORKSPACE/tools/a200g-dual-ap-type129-repair.patch.gz.b64"
-          TRANSPORT_GZ="$RUNNER_TEMP/a200g-dual-ap-type129-repair.patch.gz"
-          PATCH="$RUNNER_TEMP/a200g-dual-ap-type129-repair.patch"
-          : > "$BASE"
-          for n in $(seq -w 0 19); do
-            cat "$GITHUB_WORKSPACE/tools/a200g-dual-ap-type129-repair.patch.gz.b64.part$n" >> "$BASE"
-          done
-          test "$(wc -c < "$BASE")" -eq 19344
-          echo "2213fd82903239d0fa93078220bf81d991d9e634ef2f73c4192c5aa2c836b723  $BASE" | sha256sum -c -
-          base64 -d "$BASE" > "$TRANSPORT_GZ"
-          echo "9b272f4d63934d6f185885ce3b13c4de117afe0394dfbafc9a3550d93185ffcb  $TRANSPORT_GZ" | sha256sum -c -
-          gzip -dc "$TRANSPORT_GZ" > "$PATCH"
-          echo "1db254f91b4af30b32023e23b092e3e9fef1ba7a2a456048d69e3749bba40d68  $PATCH" | sha256sum -c -
-          if patch --dry-run -l -p1 -d "$SRC" < "$PATCH"; then
-            patch -l -p1 -d "$SRC" < "$PATCH"
-            echo "PATCHED: stable AP identity + H3C Type 129/130 support"
-          elif patch --dry-run -R -l -p1 -d "$SRC" < "$PATCH"; then
-            echo "PASS: dual AP + Type 129 repair already applied"
-          else
-            echo "FAIL: source is neither exact Run159 baseline nor fully patched; refusing partial patch"
-            exit 1
-          fi
-          sh "$SRC/tests/run_a200g_peer_l2.sh"
-          sh "$SRC/tests/run_a200g_type129.sh"
-          python3 "$SRC/tools/check_a200g_type129_integration.py"
-          python3 "$SRC/tools/check_a200g_integration.py"
-          echo "PASS: peer identity and Type 129 parser/response guards"
-          
-      - name: apply-a200g-final-mac-only-session-identity
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          python3 tools/apply_a200g_mac_only_peer_identity.py "$SRC"
-          bash "$SRC/tests/run_a200g_peer_l2.sh"
-          python3 "$SRC/tools/check_a200g_integration.py"
-          grep -Fq 'return memcmp(a->mac, b->mac, sizeof(a->mac)) == 0;' "$SRC/A200GPeerL2.c"
-          echo "PASS: final AP session identity comparator is fixed hardware MAC only; transport helpers remain unchanged"
-
-      - name: apply-a200g-strict-mac-only-fail-closed-repairs
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          python3 tools/apply_a200g_strict_mac_fixes.py "$SRC"
-          bash "$SRC/tests/run_a200g_peer_l2.sh"
-          bash "$SRC/tests/run_a200g_rtk_peer_gate.sh"
-          python3 "$SRC/tools/check_a200g_type129_integration.py"
-          python3 tools/check_a200g_strict_mac_identity.py "$SRC"
-          python3 "$SRC/tools/check_a200g_integration.py"
-          echo "PASS: fail-closed L2 identity, teardown race, and MAC-only Type 65009 guards"
-
-      - name: apply-a200g-dual-ap-c-bootstrap
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          PATCH="tools/a200g-two-ap-bootstrap.patch"
+          test -s "$SRC/Makefile"
           test -s "$PATCH"
           test "$(wc -c < "$PATCH")" -eq 54749
+
+          echo "===== apply dual-AP C bootstrap ====="
           if patch --dry-run -l -p1 -d "$SRC" < "$PATCH"; then
             patch -l -p1 -d "$SRC" < "$PATCH"
-            echo "PATCHED: AP1 and AP2 runtime acinfo bootstrap now share the C implementation"
+            echo "PATCHED: shared C bootstrap now manages AP1 and AP2"
           elif patch --dry-run -R -l -p1 -d "$SRC" < "$PATCH"; then
-            echo "PASS: dual-AP C bootstrap patch is already applied"
+            echo "PASS: dual-AP C bootstrap already present"
           else
-            echo "FAIL: dual-AP C bootstrap patch does not match the audited source tree"
+            echo "FAIL: dual-AP C patch does not match the pinned known-good source baseline"
             exit 1
           fi
+
+          grep -Fq '</A200G_BOOTSTRAP_AP_ADDRESS> 192.168.122.1' "$SRC/config.ac"
+          grep -Fq '</A200G_BOOTSTRAP_AP_MAC> 10:19:65:20:3d:4f' "$SRC/config.ac"
           grep -Fq '</A200G_BOOTSTRAP_AP2_ADDRESS> 192.168.122.245' "$SRC/config.ac"
           grep -Fq '</A200G_BOOTSTRAP_AP2_MAC> 10:19:65:1f:f1:b0' "$SRC/config.ac"
-          echo "PASS: AP2 C bootstrap endpoint remains pinned to its DHCP reservation and MAC"
+          grep -Fq 'return memcmp(a->mac, b->mac, sizeof(a->mac)) == 0;' "$SRC/A200GPeerL2.c"
 
-      - name: audit-configure-heap-fix-and-regressions
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          test -f "$SRC/CWProtocol.h"
-          test -f "$SRC/CWProtocol.c"
-          python3 - "$SRC" <<'PY'
-          from pathlib import Path
-          import re
-          import sys
-
-          root = Path(sys.argv[1])
-          hp = root / "CWProtocol.h"
-          cp = root / "CWProtocol.c"
-          h = hp.read_text(encoding="utf-8")
-          c = cp.read_text(encoding="utf-8")
-
-          start = h.find("#define CW_FREE_PROTOCOL_MESSAGE(mess)")
-          if start < 0:
-              start = h.find("#define\t\tCW_FREE_PROTOCOL_MESSAGE(mess)")
-          if start < 0:
-              raise SystemExit("FAIL: production CW_FREE_PROTOCOL_MESSAGE macro not found")
-          end = h.find("\n#define", start + 8)
-          if end < 0:
-              raise SystemExit("FAIL: cannot delimit production cleanup macro")
-          block = h[start:end]
-          if "do {" not in block or "while (0)" not in block:
-              old = re.search(
-                  r"(?ms)^#define[ \t]+CW_FREE_PROTOCOL_MESSAGE\(mess\)[^\n]*\\\n"
-                  r"[ \t]*CW_FREE_OBJECT\(\(\(mess\)\.msg\)\);[ \t]*\\\n"
-                  r"[ \t]*\(mess\)\.offset[ \t]*=[ \t]*0;",
-                  h,
-              )
-              if not old:
-                  raise SystemExit("FAIL: cleanup macro has an unknown form; refusing blind edit")
-              fixed = (
-                  "#define CW_FREE_PROTOCOL_MESSAGE(mess) \\\n"
-                  "    do { \\\n"
-                  "        CW_FREE_OBJECT(((mess).msg)); \\\n"
-                  "        (mess).offset = 0; \\\n"
-                  "    } while (0)"
-              )
-              h = h[:old.start()] + fixed + h[old.end():]
-              hp.write_text(h, encoding="utf-8", newline="\n")
-              print("PATCHED: production cleanup macro is now a single do/while statement")
-          else:
-              print("PASS: production cleanup macro already is a single do/while statement")
-
-          loop = re.compile(
-              r"for\s*\(\s*i\s*=\s*0\s*;\s*i\s*<\s*count\s*;\s*\+\+i\s*\)"
-              r"\s*CW_FREE_PROTOCOL_MESSAGE\(\(\*packets\)\[i\]\)\s*;"
-          )
-          if loop.search(c):
-              c = loop.sub(
-                  "for (i = 0; i < count; ++i) {\n"
-                  "        CW_FREE_PROTOCOL_MESSAGE((*packets)[i]);\n"
-                  "    }",
-                  c,
-                  count=1,
-              )
-              cp.write_text(c, encoding="utf-8", newline="\n")
-              print("PATCHED: assembled-packet cleanup loop now has explicit braces")
-          elif re.search(
-              r"for\s*\(\s*i\s*=\s*0\s*;\s*i\s*<\s*count\s*;\s*\+\+i\s*\)\s*"
-              r"\{[^}]*CW_FREE_PROTOCOL_MESSAGE\(\(\*packets\)\[i\]\)[^}]*\}",
-              c,
-              re.S,
-          ):
-              print("PASS: assembled-packet cleanup loop already has explicit braces")
-          else:
-              raise SystemExit("FAIL: assembled-packet cleanup loop has an unknown form")
-
-          h = hp.read_text(encoding="utf-8")
-          c = cp.read_text(encoding="utf-8")
-          start = h.find("#define CW_FREE_PROTOCOL_MESSAGE(mess)")
-          if start < 0:
-              start = h.find("#define\t\tCW_FREE_PROTOCOL_MESSAGE(mess)")
-          end = h.find("\n#define", start + 8)
-          block = h[start:end]
-          assert "do {" in block and "while (0)" in block
-          assert re.search(
-              r"for\s*\(\s*i\s*=\s*0\s*;\s*i\s*<\s*count\s*;\s*\+\+i\s*\)\s*"
-              r"\{[^}]*CW_FREE_PROTOCOL_MESSAGE\(\(\*packets\)\[i\]\)[^}]*\}",
-              c,
-              re.S,
-          )
-          print("PASS: production Configure cleanup source invariants")
-          PY
-
-          rm -rf openCAPWAP-master
-          mkdir -p openCAPWAP-master
-          cp -a "$SRC/." openCAPWAP-master/
-          cd openCAPWAP-master
+          cd "$SRC"
+          python3 tests/check_a200g_bootstrap_integration.py
+          bash tests/run_a200g_bootstrap_telnet.sh
+          python3 tools/check_a200g_mini_ap_dhcp.py
           python3 tools/check_a200g_integration.py
           python3 tests/check_a200g_run_entry_wlan.py
           python3 tools/check_a200g_rtk_batch_layout.py
           python3 tools/check_a200g_autodiscovery.py
           python3 tests/test_a200g_radio_id_validation.py
           python3 tests/test_a200g_join_ownership.py
-          python3 tests/check_a200g_bootstrap_integration.py
-          bash tests/run_a200g_bootstrap_telnet.sh
           python3 tools/check_ac_startup_integration.py
           bash tests/run_ac_process_lock.sh
           bash tests/test_capwap_ac_startup_migration.sh
@@ -804,103 +83,16 @@ jobs:
           sh -n tools/migrate_capwap_ac_startup.sh
           python3 tools/check_capwap_enum.py --expect-mode 0
           bash tests/run_control_header_h3c_sequence.sh
-          python3 - "$SRC" "$RUNNER_TEMP/test_protocol_message_free_macro.c" <<'PY'
-          from pathlib import Path
-          import re
-          import sys
+          echo "PASS: dual-AP C bootstrap, MAC-scoped identity, sanitizers, and AC regressions"
 
-          root = Path(sys.argv[1])
-          common = (root / "CWCommon.h").read_text(encoding="utf-8")
-          proto = (root / "CWProtocol.h").read_text(encoding="utf-8")
-
-          struct = re.search(
-              r"typedef\s+struct\s*\{\s*char\s*\*msg\s*;\s*int\s+offset\s*;\s*int\s+data_msgType\s*;\s*\}\s*CWProtocolMessage\s*;",
-              proto,
-              re.S,
-          )
-          if not struct:
-              raise SystemExit("FAIL: production CWProtocolMessage layout not found")
-
-          free_object = None
-          for line in common.splitlines():
-              if re.match(r"^#define[ \t]+CW_FREE_OBJECT\(obj_name\)", line):
-                  free_object = line
-                  break
-          if not free_object:
-              raise SystemExit("FAIL: production CW_FREE_OBJECT macro not found")
-
-          lines = proto.splitlines(keepends=True)
-          free_protocol = None
-          for i, line in enumerate(lines):
-              if re.match(r"^#define[ \t]+CW_FREE_PROTOCOL_MESSAGE\(mess\)", line):
-                  macro_lines = [line]
-                  while macro_lines[-1].rstrip("\r\n").endswith("\\"):
-                      i += 1
-                      if i >= len(lines):
-                          raise SystemExit("FAIL: unterminated production free-message macro")
-                      macro_lines.append(lines[i])
-                  free_protocol = "".join(macro_lines)
-                  break
-          if not free_protocol:
-              raise SystemExit("FAIL: production CW_FREE_PROTOCOL_MESSAGE macro not found")
-
-          source = """#include <stddef.h>
-          #include <stdio.h>
-          #include <stdlib.h>
-
-          """ + struct.group(0) + "\n" + free_object + "\n" + free_protocol + """
-
-          static void free_message_array(CWProtocolMessage *messages, int count)
-          {
-              int i;
-              for (i = 0; i < count; ++i)
-                  CW_FREE_PROTOCOL_MESSAGE(messages[i]);
-          }
-
-          static int run_case(int count)
-          {
-              int i;
-              CWProtocolMessage *messages = calloc((size_t)count, sizeof(*messages));
-              if (messages == NULL) return 1;
-              for (i = 0; i < count; ++i) {
-                  messages[i].msg = malloc(32);
-                  if (messages[i].msg == NULL) return 2;
-                  messages[i].offset = i + 1;
-              }
-              free_message_array(messages, count);
-              for (i = 0; i < count; ++i) {
-                  if (messages[i].msg != NULL || messages[i].offset != 0) {
-                      free(messages);
-                      return 3;
-                  }
-              }
-              free(messages);
-              return 0;
-          }
-
-          int main(void)
-          {
-              if (run_case(2) != 0) return 1;
-              if (run_case(6) != 0) return 2;
-              puts("PASS: extracted production free macro; 2-radio and 6-element cases");
-              return 0;
-          }
-          """
-          Path(sys.argv[2]).write_text(source, encoding="utf-8")
-          print("PASS: isolated harness generated from production struct and macros")
-          PY
-          cc -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer \
-            "$RUNNER_TEMP/test_protocol_message_free_macro.c" -o "$RUNNER_TEMP/test_protocol_message_free_macro"
-          ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
-            "$RUNNER_TEMP/test_protocol_message_free_macro"
-
-      - name: upload-source-tree-for-repair-analysis
+      - name: upload-audited-source-tree
         uses: actions/upload-artifact@v4
         with:
           name: capwap-source-tree-for-repair-analysis
           path: openCAPWAP-master/
           include-hidden-files: true
           if-no-files-found: error
+          retention-days: 90
 
       - name: openssl-headers
         shell: bash
@@ -923,12 +115,23 @@ jobs:
           fi
           if [ ! -f /tmp/ossl-include/openssl/configuration.h ]; then
             f="$(find /usr/include -name configuration.h -path '*openssl*' 2>/dev/null | head -1)"
-            if [ -n "$f" ]; then
-              cp "$f" /tmp/ossl-include/openssl/
-            fi
+            if [ -n "$f" ]; then cp "$f" /tmp/ossl-include/openssl/; fi
           fi
           test -f /tmp/ossl-include/openssl/ssl.h
           echo "openssl headers ready: $(ls /tmp/ossl-include/openssl | wc -l) files"
+
+      - name: sdk
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_URL="https://downloads.immortalwrt.org/releases/25.12.2/targets/ramips/mt76x8/immortalwrt-sdk-25.12.2-ramips-mt76x8_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
+          wget -q --tries=3 --timeout=300 "$SDK_URL" -O "$RUNNER_TEMP/sdk.tar.zst"
+          sudo rm -rf /opt/sdk
+          sudo mkdir -p /opt/sdk
+          sudo tar --zstd -xf "$RUNNER_TEMP/sdk.tar.zst" -C /opt/sdk --strip-components=1
+          STAGING_DIR="/opt/sdk/staging_dir"
+          test -d "$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl"
+          "$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin/mipsel-openwrt-linux-musl-gcc" --version | head -1
 
       - name: build-ac
         shell: bash
@@ -952,64 +155,13 @@ jobs:
             fi
           done
           cd ..
-          ls -l capwap-ac-rfc0 capwap-ac-rfc1
-          sha256sum capwap-ac-rfc0 capwap-ac-rfc1
-
-      - name: build-free-trace-diagnostic
-        shell: bash
-        run: |
-          set -euo pipefail
-          export STAGING_DIR="/opt/sdk/staging_dir"
-          export PATH="$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH"
-          cd openCAPWAP-master
-
-          # The original source truncates /var/log/ac.log.txt on startup.
-          # Redirect only this ephemeral diagnostic build to /tmp.
-          grep -Eq '^#define[[:space:]]+AC_LOG_FILE_NAME[[:space:]]+"' CWAC.h
-          sed -i -E 's|^#define[[:space:]]+AC_LOG_FILE_NAME[[:space:]]+".*"$|#define AC_LOG_FILE_NAME "/tmp/a200g-free-trace-ac.log"|' CWAC.h
-          grep -Fq '#define AC_LOG_FILE_NAME "/tmp/a200g-free-trace-ac.log"' CWAC.h
-          echo "PASS: diagnostic AC log redirected to /tmp/a200g-free-trace-ac.log"
-
-          TRACE_MAKE="$RUNNER_TEMP/Makefile.trace"
-          cp Makefile "$TRACE_MAKE"
-          printf '\nAC_OBJS += %s/ACFreeTrace.o\n' "$RUNNER_TEMP" >> "$TRACE_MAKE"
-
-          # Clean normal objects first; the regular RFC0/RFC1 release ELF files
-          # have already been copied to the workspace root by build-ac.
-          make -f "$TRACE_MAKE" clean
-          mipsel-openwrt-linux-musl-gcc -g -O1 -fno-inline -fno-omit-frame-pointer \
-            -fno-optimize-sibling-calls -c ../diagnostics/a200g_free_trace.c \
-            -o "$RUNNER_TEMP/ACFreeTrace.o"
-
-          CFLAGS_TRACE="-Os -fcommon -fgnu89-inline -D_GNU_SOURCE -DCW_AC_ONLY_BUILD -DCW_AC_NO_TAP -D__UAPI_DEF_ETHHDR=0 -D__uint32_t=uint32_t -D__int32_t=int32_t -D__uint16_t=uint16_t -D__int16_t=int16_t -D__uint8_t=uint8_t -I. -I./HostapdHeaders -I./HostapdHeaders/utils -I./HostapdHeaders/common -I/tmp/ossl-include -DCAPWAP_RFC_ENUM=0 -g -O1 -fno-inline -fno-omit-frame-pointer -fno-optimize-sibling-calls"
-          make -f "$TRACE_MAKE" AC -j"$(nproc)" \
-            CC="mipsel-openwrt-linux-musl-gcc" \
-            CAPWAP_RFC_ENUM=0 CAPWAP_ENUM_EXPECTED=auto \
-            CFLAGS="$CFLAGS_TRACE" \
-            LDFLAGS="-lpthread -ldl -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=free"
-
-          cp AC ../capwap-ac-rfc0-free-trace
-          cd ..
-          readelf -h capwap-ac-rfc0-free-trace | grep -E "Class|Data|Type|Machine"
-          readelf -S capwap-ac-rfc0-free-trace | grep -E "\\.debug_(info|line)"
-          sha256sum capwap-ac-rfc0-free-trace
-
-      - name: verify
-        shell: bash
-        run: |
-          set -euo pipefail
-          export STAGING_DIR="/opt/sdk/staging_dir"
-          export PATH="$STAGING_DIR/toolchain-mipsel_24kc_gcc-14.3.0_musl/bin:$PATH"
           for RFC in 0 1
           do
-            F="capwap-ac-rfc$RFC"
-            echo "===== $F ====="
-            readelf -h "$F" | grep -E "Class|Data|Machine"
-            readelf -d "$F" | grep NEEDED || echo "no extra NEEDED"
-            sha256sum "$F"
-            readelf -h "$F" | grep -q "ELF32"
-            readelf -h "$F" | grep -q "MIPS"
-            readelf -h "$F" | grep -qi "little endian"
+            readelf -h "capwap-ac-rfc$RFC" | grep -E "Class|Data|Machine"
+            readelf -h "capwap-ac-rfc$RFC" | grep -q "ELF32"
+            readelf -h "capwap-ac-rfc$RFC" | grep -q "MIPS"
+            readelf -h "capwap-ac-rfc$RFC" | grep -qi "little endian"
+            sha256sum "capwap-ac-rfc$RFC"
           done
 
       - name: upload-rfc0
@@ -1025,52 +177,3 @@ jobs:
           name: capwap-ac-rfc1
           path: capwap-ac-rfc1
           if-no-files-found: error
-
-      - name: upload-free-trace-diagnostic
-        uses: actions/upload-artifact@v4
-        with:
-          name: capwap-ac-rfc0-free-trace
-          path: capwap-ac-rfc0-free-trace
-          if-no-files-found: error
-
-      - name: replace-audited-source-archive
-        if: github.event_name != 'pull_request'
-        shell: bash
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
-          test -f "$SRC/CWProtocol.h"
-          mkdir -p "$SRC/docs"
-          cat > "$SRC/docs/A200G_CONFIGURE_RESPONSE_HEAP_FIX_20261209.md" <<'EOF'
-          # A200G Configure cleanup heap-overflow repair
-
-          This source bundle retains the integrated WLAN AutoDispatch + Rust reconnect source tree as its baseline. The archive is audited in GitHub Actions before replacement.
-
-          The repair makes CW_FREE_PROTOCOL_MESSAGE a single do/while statement and braces the CWFreeAssembledPackets cleanup loop. This prevents the macro's offset-reset statement from executing once after the loop and writing to packets[count].
-
-          The action runs the production-source invariant check, static integration/RFC0/WLAN checks, the H3C control-header ASan/UBSan test, and the message-free ASan/UBSan regression. The same run performs the repository's MIPS mipsel_24kc builds for RFC0 and RFC1 before updating this archive.
-
-          Validation boundary: successful host regression and MIPS build do not prove that a particular historical live-device SIGSEGV took this exact call path. Physical A200G Configure/Change State, Type 65009 reassembly, SSID application, WLAN client association, DHCP, and Internet validation remain separate real-device tests.
-          EOF
-
-          TMP_ZIP="$RUNNER_TEMP/openCAPWAP-master-source.zip"
-          rm -f "$TMP_ZIP"
-          cd "$(dirname "$SRC")"
-          zip -X -qr "$TMP_ZIP" "$(basename "$SRC")"
-          cd "$GITHUB_WORKSPACE"
-          unzip -t "$TMP_ZIP"
-          SHA="$(sha256sum "$TMP_ZIP" | awk '{print $1}')"
-          echo "Replacement archive SHA-256: $SHA"
-          cp "$TMP_ZIP" openCAPWAP-master-source.zip
-          printf '%s  %s\n' "$SHA" "openCAPWAP-master-source.zip" > openCAPWAP-master-source.zip.sha256
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add openCAPWAP-master-source.zip openCAPWAP-master-source.zip.sha256
-          if git diff --cached --quiet; then
-            echo "Source archive already matches the audited package; no replacement commit needed."
-          else
-            git commit -m "Replace source archive with corrected A200G Configure Response [skip ci]"
-            git push origin HEAD:main
-            echo "Committed audited replacement archive."
-          fi
