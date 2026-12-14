@@ -36,7 +36,7 @@ jobs:
           echo "--- gitattributes ---"
           cat .gitattributes 2>/dev/null || echo "(none)"
           echo "--- git ls-files head ---"
-          git ls-files | head -60
+          git ls-files | sed -n '1,60p'
 
       - name: deps
         shell: bash
