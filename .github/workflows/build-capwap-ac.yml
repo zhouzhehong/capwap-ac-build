@@ -48,10 +48,11 @@ jobs:
           find "$SRC" -maxdepth 2 -type f \( -name A200GBootstrap.c -o -name Makefile -o -name config.ac \) -print
           ls -l "$PATCH" || true
           wc -c "$PATCH" || true
+          sha256sum "$PATCH" || true
           test -s "$SRC/A200GBootstrap.c"
           test -s "$SRC/Makefile"
           test -s "$PATCH"
-          test "$(wc -c < "$PATCH")" -eq 54749
+          test "$(wc -c < "$PATCH")" -eq 54753
 
           echo "===== apply dual-AP C bootstrap ====="
           if patch --dry-run -l -p1 -d "$SRC" < "$PATCH"; then
