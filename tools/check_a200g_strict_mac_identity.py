@@ -17,6 +17,7 @@ config, config_ac = read("ACConfigFile.c"), read("config.ac")
 main, network = read("ACMainLoop.c"), read("CWNetwork.c")
 gate, rtk = read("A200GRtkPeerGate.c"), read("ACRtkVendor.c")
 gate_test = read("tests/test_a200g_rtk_peer_gate.c")
+bootstrap_check = read("tests/check_a200g_bootstrap_integration.py")
 require("void A200GPeerL2SetRequired(int required);" in peer_h and
         "int A200GPeerL2IsRequired(void);" in peer_h,
         "strict peer mode exposes shared API")
@@ -30,6 +31,9 @@ require("gConfigValuesCount = 28;" in config and
 require("A200GPeerL2SetRequired(gConfigValues[27].value.int_value != 0);" in config and
         "</A200G_REQUIRE_L2_PEER> 1" in config_ac,
         "strict peer policy activates before listeners")
+require("gConfigValuesCount = 28;" in bootstrap_check and
+        "A200G_REQUIRE_L2_PEER" in bootstrap_check,
+        "bootstrap integration regression tracks the added strict L2 config field")
 retire = re.search(r"static int CWACRetirePeerSession\([^)]*\)\s*\{(?P<body>.*?)\n\}", main, re.S)
 require(bool(retire) and "isRequestClose" in retire.group("body") and
         "A200GPeerIdentityClear" not in retire.group("body"),
