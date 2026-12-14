@@ -6,14 +6,16 @@ machine and session code remain untouched.
 
 ## Exact behavior
 
-It watches only these two AP identities:
-
-- AP 1: `10:19:65:20:3D:4F`
-- AP 2: `10:19:65:1F:F1:B0`
+The C AC's in-process `A200GBootstrap` exclusively owns AP 1
+(`10:19:65:20:3D:4F`). This Rust helper therefore watches AP 2 only:
+`10:19:65:1F:F1:B0`. The split is deliberate: the two managers must never
+open concurrent Telnet sessions or write runtime OID 254 on the same AP.
+The C Mini AP DHCP service remains a separate MAC-pinned DHCP path and is not
+a second Telnet manager.
 
 Every second it reads Linux bridge FDB entries (`bridge fdb show`) and the
-kernel ARP table (`/proc/net/arp`). It matches those two MAC addresses exactly,
-obtains only their current IPv4 address(es) from exact MAC rows in the kernel
+kernel ARP table (`/proc/net/arp`). It matches only AP 2's exact MAC address,
+obtains only its current IPv4 address(es) from exact MAC rows in the kernel
 ARP table, and probes TCP/23 only on those addresses. It will not use a stale
 remembered IP if the MAC-to-IP mapping disappears. It does not perform ping
 sweeps, subnet scans, or arbitrary IP probing.
