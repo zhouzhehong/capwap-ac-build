@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
-"""Apply the fixed-hardware-MAC-only A200G peer identity rule.
-
-The preceding compatibility migration temporarily records remote IPv4 in the
-peer structure. This final policy patch ensures that no transport metadata is
-used to decide whether two Discovery events belong to the same physical AP.
-"""
+"""Enforce fixed AP hardware MAC as the sole C-side CAPWAP session identity."""
 from pathlib import Path
+import re
 import sys
 
 if len(sys.argv) != 2:
@@ -13,129 +9,147 @@ if len(sys.argv) != 2:
 root = Path(sys.argv[1]).resolve()
 
 
-def replace(path: str, old: str, new: str, label: str) -> None:
-    p = root / path
-    source = p.read_text(encoding="utf-8")
-    if new in source:
-        print(f"PASS: {label} already applied")
-        return
-    if old not in source:
-        raise SystemExit(f"FAIL: {label}: source marker mismatch; refusing partial edit")
-    p.write_text(source.replace(old, new, 1), encoding="utf-8", newline="\n")
-    print(f"PATCHED: {label}")
+def read(path):
+    return (root / path).read_text(encoding="utf-8")
 
 
-old_equal = (
-    "    return a->ifindex == b->ifindex && a->vlan_id == b->vlan_id &&\n"
-    "           memcmp(a->mac, b->mac, sizeof(a->mac)) == 0 &&\n"
-    "           a->remote_ipv4 == b->remote_ipv4;\n"
-)
-new_equal = "    return memcmp(a->mac, b->mac, sizeof(a->mac)) == 0;\n"
-replace("A200GPeerL2.c", old_equal, new_equal, "peer equality uses fixed AP hardware MAC only")
+def write(path, value):
+    (root / path).write_text(value, encoding="utf-8", newline="\n")
 
-old_test = (
-    '    a.local_ipv4 = inet_addr("192.168.122.2");\n'
-    '    a.remote_ipv4 = inet_addr("192.168.122.1");\n'
-    "    b = a;\n"
-    "    b.packet_sock = 12; /* socket descriptor is transport, not identity */\n"
-    '    b.local_ipv4 = inet_addr("192.168.5.4"); /* local alias is mutable transport state */\n'
-    "    assert(A200GPeerIdentityEqual(&a, &b));\n"
-    "    b.vlan_id = 3;\n"
-    "    assert(!A200GPeerIdentityEqual(&a, &b));\n"
-    "    b = a;\n"
-    "    b.ifindex++;\n"
-    "    assert(!A200GPeerIdentityEqual(&a, &b));\n"
-    "    b = a;\n"
-    '    b.mac[5] ^= 1U; /* same source IPv4, different AP MAC */\n'
-    "    assert(!A200GPeerIdentityEqual(&a, &b));\n"
-    "    b = a;\n"
-    '    b.remote_ipv4 = inet_addr("192.168.122.245");\n'
-    "    assert(!A200GPeerIdentityEqual(&a, &b)); /* same MAC, second logical stack */\n"
-)
-new_test = (
-    '    a.local_ipv4 = inet_addr("192.168.122.2");\n'
-    '    a.remote_ipv4 = inet_addr("192.168.122.1");\n'
-    "    b = a;\n"
-    "    b.packet_sock = 12; /* socket descriptor is transport, not identity */\n"
-    '    b.local_ipv4 = inet_addr("192.168.5.4"); /* endpoint may change */\n'
-    "    assert(A200GPeerIdentityEqual(&a, &b));\n"
-    "    b.vlan_id = 3; /* VLAN is transport metadata, not device identity */\n"
-    "    assert(A200GPeerIdentityEqual(&a, &b));\n"
-    "    b = a;\n"
-    "    b.ifindex++; /* receiving interface is transport metadata */\n"
-    "    assert(A200GPeerIdentityEqual(&a, &b));\n"
-    "    b = a;\n"
-    '    b.mac[5] ^= 1U; /* different hardware MAC means different AP */\n'
-    "    assert(!A200GPeerIdentityEqual(&a, &b));\n"
-    "    b = a;\n"
-    '    b.remote_ipv4 = inet_addr("192.168.122.245"); /* source IP is mutable */\n'
-    "    assert(A200GPeerIdentityEqual(&a, &b));\n"
-)
-replace("tests/test_a200g_peer_l2.c", old_test, new_test, "MAC-only identity regression cases")
-replace(
-    "tests/test_a200g_peer_l2.c",
-    'composite MAC/source-IPv4 identity");',
-    'fixed hardware MAC-only AP identity");',
-    "peer test summary",
-)
-replace(
-    "tools/check_a200g_integration.py",
-    '"peer identity is interface VLAN MAC and source IPv4": ("A200GPeerL2.c", "a->remote_ipv4 == b->remote_ipv4"),',
-    '"peer identity is fixed AP MAC only": ("A200GPeerL2.c", "memcmp(a->mac, b->mac, sizeof(a->mac)) == 0"),',
-    "static integration audit identity expectation",
-)
 
-peer_source = (root / "A200GPeerL2.c").read_text(encoding="utf-8")
-if "a->ifindex == b->ifindex" in peer_source:
-    raise SystemExit("FAIL: interface index still participates in peer identity")
-if "a->vlan_id == b->vlan_id" in peer_source:
-    raise SystemExit("FAIL: VLAN still participates in peer identity")
-if "a->remote_ipv4 == b->remote_ipv4" in peer_source:
-    raise SystemExit("FAIL: remote IPv4 still participates in peer identity")
-if new_equal.strip() not in peer_source:
-    raise SystemExit("FAIL: fixed AP MAC comparison missing")
+# Normalize all previously generated comparator variants:
+# interface/VLAN/MAC, interface/VLAN/MAC/source-IP, or already MAC-only.
+peer_path = "A200GPeerL2.c"
+peer = read(peer_path)
+fn = re.search(
+    r"(?P<head>(?:int|CWBool|bool)[ \t\n]+A200GPeerIdentityEqual[ \t\n]*\([^)]*\)[ \t\n]*\{)"
+    r"(?P<body>.*?)"
+    r"(?P<tail>\n\})",
+    peer,
+    re.S,
+)
+if not fn:
+    raise SystemExit("FAIL: cannot locate A200GPeerIdentityEqual() in C source")
+body = fn.group("body")
+mac_return = re.search(
+    r"return[ \t\n]+(?:(?:a->ifindex[ \t]*==[ \t]*b->ifindex[ \t]*&&[ \t\n]*)?"
+    r"(?:a->vlan_id[ \t]*==[ \t]*b->vlan_id[ \t]*&&[ \t\n]*)?"
+    r"memcmp[ \t\n]*\([ \t\n]*a->mac[ \t\n]*,[ \t\n]*b->mac[ \t\n]*,"
+    r"[ \t\n]*sizeof[ \t\n]*\([ \t\n]*a->mac[ \t\n]*\)[ \t\n]*\)[ \t\n]*==[ \t\n]*0"
+    r"(?:[ \t\n]*&&[ \t\n]*a->remote_ipv4[ \t]*==[ \t]*b->remote_ipv4)?)[ \t\n]*;",
+    body,
+    re.S,
+)
+if mac_return:
+    body = body[:mac_return.start()] + "return memcmp(a->mac, b->mac, sizeof(a->mac)) == 0;" + body[mac_return.end():]
+    peer = peer[:fn.start("body")] + body + peer[fn.end("body"):]
+    write(peer_path, peer)
+    print("PATCHED: C peer comparator now uses hardware MAC only")
+elif re.search(
+    r"return[ \t\n]+memcmp[ \t\n]*\([ \t\n]*a->mac[ \t\n]*,[ \t\n]*b->mac"
+    r"[ \t\n]*,[ \t\n]*sizeof[ \t\n]*\([ \t\n]*a->mac[ \t\n]*\)[ \t\n]*\)"
+    r"[ \t\n]*==[ \t\n]*0[ \t\n]*;",
+    body,
+    re.S,
+):
+    print("PASS: C peer comparator already uses hardware MAC only")
+else:
+    raise SystemExit("FAIL: peer comparator has an unknown form; refusing blind edit")
+
+# Convert interface/VLAN/source-IP negative test cases to positive identity
+# cases. A different six-byte hardware MAC remains a negative identity case.
+test_path = "tests/test_a200g_peer_l2.c"
+test = read(test_path)
+for expression in (r"b\.vlan_id[ \t]*=[ \t]*3;", r"b\.ifindex\+\+;", r"b\.remote_ipv4[ \t]*=[^;]+;"):
+    test = re.sub(
+        r"(" + expression + r"[ \t\r\n]*assert\()!A200GPeerIdentityEqual",
+        r"\1A200GPeerIdentityEqual",
+        test,
+        count=1,
+    )
+if "b.mac[5] ^= 1U;" in test:
+    mac_case = re.search(r"b\.mac\[5\][^;]*;[ \t\r\n]*assert\((.*?)\);", test, re.S)
+    if mac_case and "A200GPeerIdentityEqual" in mac_case.group(1) and not mac_case.group(1).lstrip().startswith("!"):
+        test = test[:mac_case.start(1)] + "!" + test[mac_case.start(1):mac_case.end(1)]
+if "fixed hardware MAC-only AP identity" not in test:
+    test = re.sub(
+        r'"[^"]*(?:stable L2 identity|composite MAC/source-IPv4 identity)[^"]*"',
+        '"fixed hardware MAC-only AP identity"',
+        test,
+        count=1,
+    )
+write(test_path, test)
+print("PATCHED: peer tests treat endpoint/VLAN/interface as mutable metadata")
+
+# Repoint the old static integration assertion from composite identity to MAC.
+check_path = "tools/check_a200g_integration.py"
+checker = read(check_path)
+checker, count = re.subn(
+    r'^([ \t]*)"peer identity is interface VLAN[^"]*":[ \t]*\("A200GPeerL2\.c",[ \t]*"[^"]*"\),',
+    r'\1"peer identity is fixed hardware MAC only": ("A200GPeerL2.c", "memcmp(a->mac, b->mac, sizeof(a->mac)) == 0"),',
+    checker,
+    count=1,
+    flags=re.M,
+)
+if count:
+    write(check_path, checker)
+    print("PATCHED: integration checker expects MAC-only identity")
+elif '"peer identity is fixed hardware MAC only"' in checker:
+    print("PASS: integration checker already expects MAC-only identity")
+else:
+    raise SystemExit("FAIL: cannot locate peer identity check in static integration checker")
+
+# Verify the actual return statement—not merely a comment or test name.
+peer = read(peer_path)
+fn = re.search(r"A200GPeerIdentityEqual[ \t\n]*\([^)]*\)[ \t\n]*\{(?P<body>.*?)\n\}", peer, re.S)
+if not fn:
+    raise SystemExit("FAIL: peer identity comparator disappeared after patch")
+ret = re.search(r"return[ \t\n]+([^;]+);", fn.group("body"), re.S)
+if not ret or "memcmp(a->mac, b->mac, sizeof(a->mac)) == 0" not in re.sub(r"\s+", " ", ret.group(1)):
+    raise SystemExit("FAIL: final peer identity return is not hardware MAC-only")
+if any(token in ret.group(1) for token in ("ifindex", "vlan_id", "remote_ipv4", "sin_addr", "port")):
+    raise SystemExit("FAIL: transport field remains in the peer identity return")
 
 ledger = root / "A200G_REPAIR_NOTES.md"
 ledger_text = ledger.read_text(encoding="utf-8")
-entry = "## 2026-12-14 — Supersede composite key: hardware MAC only"
+entry = "## 2026-12-14 — C AC session identity: fixed hardware MAC only"
 if entry not in ledger_text:
     ledger.write_text(
         ledger_text
         + """
 
-## 2026-12-14 — Supersede composite key: hardware MAC only
+## 2026-12-14 — C AC session identity: fixed hardware MAC only
 
-Correction to the earlier same-MAC/multiple-source-IPv4 experiment: remote source IPv4 must not participate in AP session identity. The final key is the six-byte fixed AP hardware MAC only. A new MAC creates an independent session; a new Discovery from an existing MAC replaces only that MAC's old session. A different MAC never evicts it, even with the same IPv4 address and UDP port.
+The CAPWAP session identity decision is implemented in the C AC, not in the Rust bootstrap helper. The sole identity key is the AP fixed hardware Ethernet MAC. A Discovery from a MAC not present in the session table creates a new independent WTP session. A new Discovery from an already-present MAC retires/replaces only that MAC's prior session. A different MAC never evicts it, even if management IPv4 and UDP port are identical.
 
-IPv4, UDP port, VLAN, receiving interface, and socket descriptors are transport metadata only. They may be updated for packet delivery but cannot decide whether an AP is new or existing. Echo, Configure, and other non-Discovery messages do not cause replacement.
+Management IPv4, UDP port, VLAN, receiving interface and socket descriptors are transport metadata only. They may be refreshed for packet delivery and Layer-2 reply construction, but they do not participate in session identity. Ordinary Echo, Configure and other non-Discovery messages do not trigger session replacement.
 
-This final policy supersedes the preceding composite peer-key note. Existing CAPWAP parsing, Configure response and WLAN Type 65009 delivery code are retained.
+The existing CAPWAP parser, Configure/Change-State flow and WLAN Type 65009 path are retained. This policy supersedes earlier composite-key experiments. No AP persistent configuration or flash state is changed.
 """,
         encoding="utf-8",
         newline="\n",
     )
-    print("PATCHED: append-only correction to repair ledger")
+    print("PATCHED: append-only C-side MAC-only identity ledger entry")
 else:
-    print("PASS: MAC-only correction already recorded")
+    print("PASS: C-side MAC-only identity ledger entry already present")
 
 doc = root / "docs/A200G_MAC_ONLY_PEER_IDENTITY_20261214.md"
 doc.write_text(
-    """# A200G fixed hardware MAC-only peer identity — 2026-12-14
+    """# C AC: fixed hardware MAC-only CAPWAP session identity
 
-This is the final policy and supersedes the earlier composite-key experiment.
+The CAPWAP session manager is the C capwap-ac, not the Rust bootstrap helper.
 
-The AP's fixed hardware Ethernet MAC is the only device/session identity key:
+The AP fixed hardware Ethernet MAC is the sole identity key:
+- A new MAC creates a new independent WTP session.
+- A new Discovery from an existing MAC replaces only that MAC's old session.
+- A different MAC never evicts another AP, even if IP address and UDP port are identical.
+- Echo, Configure and other non-Discovery packets do not trigger replacement.
 
-- New MAC: allocate an independent AP session.
-- Existing MAC plus a new Discovery: retire only that MAC's previous session and create its replacement.
-- Different MAC: never evict or merge another AP's session, even when IP and UDP port are identical.
-- Echo, Configure, and other non-Discovery messages do not trigger replacement.
+IPv4, UDP port, VLAN, receiving interface and socket descriptors are transport metadata. They can be refreshed for sending but cannot decide device identity.
 
-IPv4 address, UDP source port, VLAN, receiving interface, and socket descriptors are transport metadata. They may change and may be used to send replies, but they are not part of identity.
-
-The existing CAPWAP protocol parsing, Configure/Change-State behavior and WLAN Type 65009 delivery remain intact. Host tests and the MIPS build are required before physical deployment; they do not replace the two-AP field test.
+The existing H3C CAPWAP parsing, Configure/Change-State path and WLAN Type 65009 delivery are preserved. Host regression and MIPS build are required before physical deployment; two-AP field testing is still mandatory.
 """,
     encoding="utf-8",
     newline="\n",
 )
-print("PASS: A200G peer identity compares fixed hardware MAC only")
+print("PASS: C AC peer identity is fixed hardware MAC only")
