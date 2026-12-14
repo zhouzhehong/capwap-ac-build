@@ -997,4 +997,125 @@ diff -ruN capwap-source-head/tests/test_a200g_bootstrap_telnet.c capwap-source-d
 -    if (A200GBootstrapConfigure("127.0.0.1", "10:19:65:20:3d:4f", 23, "admin", "1;$(id);"))
 +    if (A200GBootstrapConfigure("127.0.0.1", "10:19:65:20:3d:4f",
 +                                 "127.0.0.2", "10:19:65:1f:f1:b0",
-+                                 23, "admin", "1;$(id);"))
++                                 23, "admin", "1;$(id);"))         return 67;
+-    if (A200GBootstrapConfigure("127.0.0.1", "01:00:5e:00:00:01", 23, "admin",
+-                                "1;192.168.122.2;"))
++    if (A200GBootstrapConfigure("127.0.0.1", "01:00:5e:00:00:01",
++                                "127.0.0.2", "10:19:65:1f:f1:b0",
++                                23, "admin", "1;192.168.122.2;"))
+         return 71;
+     A200GBootstrapTestSetNeighborMatch(0);
+-    if (A200GTargetNeighborMatches()) return 72;
++    if (A200GTargetNeighborMatches(&gA200GTargets[0])) return 72;
+     A200GBootstrapTestSetNeighborMatch(1);
+-    if (!A200GTargetNeighborMatches()) return 73;
++    if (!A200GTargetNeighborMatches(&gA200GTargets[0])) return 73;
+     {
+         struct in_addr preferred;
+-        if (!A200GBootstrapConfigure("127.0.0.1", "10:19:65:20:3d:4f", 23, "admin",
+-                                     "2;192.168.122.2;8.8.8.8;"))
++        if (!A200GBootstrapConfigure("127.0.0.1", "10:19:65:20:3d:4f",
++                                     "127.0.0.2", "10:19:65:1f:f1:b0",
++                                     23, "admin", "2;192.168.122.2;8.8.8.8;"))
+             return 69;
+         if (!A200GBootstrapGetPreferredControlIPv4(&preferred) ||
+             preferred.s_addr != inet_addr("192.168.122.2")) {
+@@ -408,36 +422,59 @@
+     struct sockaddr_in *address = (struct sockaddr_in *)&gWTPs[0].address;
+     uint8_t ap1[6] = {0x10,0x19,0x65,0x20,0x3d,0x4f};
+     uint8_t ap2[6] = {0x10,0x19,0x65,0x1f,0xf1,0xb0};
+-    unsigned long before;
++    unsigned long ap1Before;
++    unsigned long ap2Before;
+ 
+-    if (!A200GBootstrapConfigure("192.168.122.1", "10:19:65:20:3d:4f", 23,
+-                                 "admin", "1;192.168.122.2;"))
++    if (!A200GBootstrapConfigure("192.168.122.1", "10:19:65:20:3d:4f",
++                                 "192.168.122.245", "10:19:65:1f:f1:b0",
++                                 23, "admin", "1;192.168.122.2;"))
+         return 79;
++    pthread_mutex_lock(&gA200GEchoMutex);
++    gA200GTargets[0].echoSerial = 0;
++    gA200GTargets[1].echoSerial = 0;
++    memset(&gA200GTargets[0].lastEcho, 0, sizeof(gA200GTargets[0].lastEcho));
++    memset(&gA200GTargets[1].lastEcho, 0, sizeof(gA200GTargets[1].lastEcho));
++    pthread_mutex_unlock(&gA200GEchoMutex);
++
+     memset(&gWTPs[0], 0, sizeof(gWTPs[0]));
+     gWTPs[0].isNotFree = CW_TRUE;
+     gWTPs[0].currentState = CW_ENTER_RUN;
+     address->sin_family = AF_INET;
+     address->sin_addr.s_addr = inet_addr("192.168.122.1");
+     gWTPs[0].peer.valid = 1;
++
++    /* AP2's session is active only for AP2, not AP1. */
+     memcpy(gWTPs[0].peer.mac, ap2, sizeof(ap2));
+-    if (A200GIsTargetRunSessionActive()) return 74;
+-    pthread_mutex_lock(&gA200GEchoMutex);
+-    before = gA200GEchoSerial;
+-    pthread_mutex_unlock(&gA200GEchoMutex);
++    if (A200GIsTargetRunSessionActive(&gA200GTargets[0])) return 74;
++    if (!A200GIsTargetRunSessionActive(&gA200GTargets[1])) return 80;
+     A200GBootstrapNoteEchoRequest(0);
+     pthread_mutex_lock(&gA200GEchoMutex);
+-    if (gA200GEchoSerial != before) { pthread_mutex_unlock(&gA200GEchoMutex); return 75; }
++    ap1Before = gA200GTargets[0].echoSerial;
++    ap2Before = gA200GTargets[1].echoSerial;
++    if (ap1Before != 0 || ap2Before != 1) {
++        pthread_mutex_unlock(&gA200GEchoMutex);
++        return 75;
++    }
+     pthread_mutex_unlock(&gA200GEchoMutex);
+ 
++    /* Switch the same WTP slot to AP1: AP1 alone becomes active and its Echo
++     * counter advances without touching AP2's counter. */
+     memcpy(gWTPs[0].peer.mac, ap1, sizeof(ap1));
+-    if (!A200GIsTargetRunSessionActive()) return 76;
++    if (!A200GIsTargetRunSessionActive(&gA200GTargets[0])) return 76;
++    if (A200GIsTargetRunSessionActive(&gA200GTargets[1])) return 81;
+     A200GBootstrapNoteEchoRequest(0);
+     pthread_mutex_lock(&gA200GEchoMutex);
+-    if (gA200GEchoSerial != before + 1UL) { pthread_mutex_unlock(&gA200GEchoMutex); return 77; }
++    if (gA200GTargets[0].echoSerial != ap1Before + 1UL ||
++        gA200GTargets[1].echoSerial != ap2Before) {
++        pthread_mutex_unlock(&gA200GEchoMutex);
++        return 77;
++    }
+     pthread_mutex_unlock(&gA200GEchoMutex);
+ 
++    /* A legacy session without a MAC at AP1's address fails closed for AP1. */
+     gWTPs[0].peer.valid = 0;
+-    if (!A200GIsTargetRunSessionActive()) return 78; /* unknown legacy session: fail closed */
++    if (!A200GIsTargetRunSessionActive(&gA200GTargets[0])) return 78;
++    if (A200GIsTargetRunSessionActive(&gA200GTargets[1])) return 82;
+     memset(&gWTPs[0], 0, sizeof(gWTPs[0]));
+     return 0;
+ }
+@@ -484,13 +521,15 @@
+     if (rc) return rc;
+     rc = test_target_peer_mac_scope();
+     if (rc) return rc;
+-    rc = run_case("1;192.168.122.2;", 0, 0, A200G_BOOTSTRAP_VERIFIED);
++    rc = run_case("1;192.168.122.2;", 0, 0, A200G_BOOTSTRAP_VERIFIED, 0);
++    if (rc) return rc;
++    rc = run_case(NULL, 0, 1, A200G_BOOTSTRAP_VERIFIED, 0);
+     if (rc) return rc;
+-    rc = run_case(NULL, 0, 1, A200G_BOOTSTRAP_VERIFIED);
++    rc = run_case(NULL, 0, 1, A200G_BOOTSTRAP_VERIFIED, 1);
+     if (rc) return rc;
+-    rc = run_case("0;192.168.122.99;", 0, 1, A200G_BOOTSTRAP_VERIFIED);
++    rc = run_case("0;192.168.122.99;", 0, 1, A200G_BOOTSTRAP_VERIFIED, 0);
+     if (rc) return rc;
+-    rc = run_case(NULL, 1, 0, A200G_BOOTSTRAP_ABORTED);
++    rc = run_case(NULL, 1, 0, A200G_BOOTSTRAP_ABORTED, 0);
+     if (rc) return rc;
+     rc = test_recovery_timers_and_run_state_guard();
+     if (rc) return rc;
+@@ -502,6 +541,6 @@
+     usleep(100000);
+     A200GBootstrapStop();
+     if (testControlSocket >= 0) close(testControlSocket);
+-    puts("PASS: correct-value no-write; missing/wrong-value set and readback; fresh-Echo write guard; bounded Echo re-arm (worker performs a second verified write after no Echo); Run-state write guard; config and UDP/5246 validation; binary-safe Telnet buffer matching; split-IAC Telnet/login; worker shutdown; MAC-pinned target session/Echo and fail-closed ARP guard");
++    puts("PASS: correct-value no-write; missing/wrong-value set and readback; fresh-Echo write guard; bounded Echo re-arm (worker performs a second verified write after no Echo); Run-state write guard; config and UDP/5246 validation; binary-safe Telnet buffer matching; split-IAC Telnet/login for AP1 and AP2; worker shutdown; MAC-pinned target session/Echo and fail-closed ARP guard");
+     return 0;
+ }

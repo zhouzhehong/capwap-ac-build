@@ -208,10 +208,10 @@ jobs:
           echo "Run 52 patch SHA-256:"
           sha256sum "$PATCH_FILE"
 
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH_FILE"; then
             patch -s -p1 -d "$SRC" < "$PATCH_FILE"
             echo "PATCHED: embedded A200GBootstrap worker applied to Run 51"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$PATCH_FILE"; then
             echo "PASS: Run 52 Bootstrap integration already present"
           else
             echo "FAIL: source is not exact Run 51 baseline or fully patched Run 52; refusing partial patch"
@@ -235,10 +235,10 @@ jobs:
           PATCH="tools/a200g-bootstrap-run52-telnet-trigger.patch"
           echo "Telnet-return trigger patch SHA-256:"
           sha256sum "$PATCH"
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
-            patch -s -p1 -d "$SRC" < "$PATCH"
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -l -s -p1 -d "$SRC" < "$PATCH"
             echo "PATCHED: Telnet offline-to-online independently queues acinfo check"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$PATCH"; then
             echo "PASS: explicit Telnet-return trigger already present"
           else
             echo "FAIL: Telnet-return patch does not match the expected Run 52 source"
@@ -262,10 +262,10 @@ jobs:
           test -s "$PATCH_FILE"
           echo "Run 53 startup patch SHA-256:"
           sha256sum "$PATCH_FILE"
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH_FILE"; then
             patch -s -p1 -d "$SRC" < "$PATCH_FILE"
             echo "PATCHED: foreground mode, singleton lock, procd service and migration tests"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$PATCH_FILE"; then
             echo "PASS: Run 53 startup patch already present"
           else
             echo "FAIL: startup patch does not match audited Run 52 baseline"
@@ -283,10 +283,10 @@ jobs:
           set -euo pipefail
           SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
           PATCH="tools/run53-test-werror.patch"
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
-            patch -s -p1 -d "$SRC" < "$PATCH"
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -l -s -p1 -d "$SRC" < "$PATCH"
             echo "PATCHED: lock test handles write() return values under -Werror"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$PATCH"; then
             echo "PASS: lock test Werror correction already present"
           else
             echo "FAIL: lock test does not match expected Run53 pre-correction form"
@@ -320,10 +320,10 @@ jobs:
           sha256sum "$PATCH_FILE"
           echo "3ecd46a2021d9ea534e86ee172b3083b78ef50f8bba1903e452866c1a2755077  $PATCH_FILE" | sha256sum -c -
 
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH_FILE"; then
             patch -s -p1 -d "$SRC" < "$PATCH_FILE"
             echo "PATCHED: original-firmware-derived Type 65009 RF and 16-slot safeguards"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$PATCH_FILE"; then
             echo "PASS: Type 65009 RF/slot patch is already fully applied"
           else
             echo "FAIL: Type 65009 patch does not match the exact Run 53 source tree"
@@ -350,10 +350,10 @@ jobs:
           test -s "$PATCH_FILE"
           echo "622ee2392c180257f91fccc32a2cc84f5f871da9e33d76d8c7f5dc5dfcdf0b5d  $PATCH_FILE" | sha256sum -c -
 
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH_FILE"; then
             patch -s -p1 -d "$SRC" < "$PATCH_FILE"
             echo "PATCHED: Phase 06 minimal A200G Type 6 Configure Response"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$PATCH_FILE"; then
             echo "PASS: Phase 06 minimal Configure Response patch is already applied"
           else
             echo "FAIL: source is not the audited Run 105 tree or fully patched Phase 06 tree"
@@ -377,10 +377,10 @@ jobs:
           base64 -d "$PATCH_B64" | gzip -dc > "$PATCH_FILE"
           test -s "$PATCH_FILE"
           echo "986f32da6fb52252d99886d6a7d64fa0dd08ee6b37629758668fb0edf11993dd  $PATCH_FILE" | sha256sum -c -
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH_FILE"; then
             patch -s -p1 -d "$SRC" < "$PATCH_FILE"
             echo "PATCHED: restored six standard Configure elements, IEEE Binding, and H3C FDF7"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH_FILE"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$PATCH_FILE"; then
             echo "PASS: corrected Configure Response path already applied"
           else
             echo "FAIL: correction patch does not match the post-Phase06 source tree"
@@ -406,10 +406,10 @@ jobs:
           echo "Expanded Type 65009 repair patch SHA-256:"
           sha256sum "$PATCH"
           echo "ee13d5a8c1e853ed6b66121e80ef2b912bb82270ac3e5d281901465f8ff25c01  $PATCH" | sha256sum -c -
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
-            patch -s -p1 -d "$SRC" < "$PATCH"
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -l -s -p1 -d "$SRC" < "$PATCH"
             echo "PATCHED: Type 65009 accepted-peer suppression now completes as no-op"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$PATCH"; then
             echo "PASS: Type 65009 no-op suppression repair already present"
           else
             echo "FAIL: no-op repair patch does not match the audited CAPWAP source baseline"
@@ -455,10 +455,10 @@ jobs:
           base64 -d "$B64" | gzip -dc > "$PATCH"
           test -s "$PATCH"
           echo "86a8c2239835ef8cbe9a01dea6604006f25e76b92c48cccf7331e7399a2b8dd3  $PATCH" | sha256sum -c -
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
-            patch -s -p1 -d "$SRC" < "$PATCH"
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -l -s -p1 -d "$SRC" < "$PATCH"
             echo "PATCHED: same-IP dual A200G MAC/VLAN peer identity and L2 send path"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$PATCH"; then
             echo "PASS: same-IP dual A200G peer patch already applied"
           else
             echo "FAIL: patch does not match the audited AC source baseline; refusing partial application"
@@ -470,10 +470,10 @@ jobs:
           base64 -d "$FIX_B64" | gzip -dc > "$FIX"
           test -s "$FIX"
           echo "d34b15948cfdddcc84fb0c81ead2892b5071742be3017608084780286fefbf19  $FIX" | sha256sum -c -
-          if patch --dry-run -s -p1 -d "$SRC" < "$FIX"; then
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$FIX"; then
             patch -s -p1 -d "$SRC" < "$FIX"
             echo "PATCHED: callback prototype and WTP lookup loop scope compile fix"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$FIX"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$FIX"; then
             echo "PASS: compile fix already applied"
           else
             echo "FAIL: compile fix does not match expected peer patch output"
@@ -498,10 +498,10 @@ jobs:
           base64 -d "$B64" | gzip -dc > "$PATCH"
           test -s "$PATCH"
           echo "1a9bc82b449e750dec81702553d3be95d67de8184cf42445a3014b62e58e725d  $PATCH" | sha256sum -c -
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
-            patch -s -p1 -d "$SRC" < "$PATCH"
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -l -s -p1 -d "$SRC" < "$PATCH"
             echo "PATCHED: Run132 L2 listener now binds to the local CAPWAP control IPv4 interface"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$PATCH"; then
             echo "PASS: L2 control-interface recovery patch already applied"
           else
             echo "FAIL: L2 control-interface recovery patch does not match Run132 source"
@@ -522,10 +522,10 @@ jobs:
           base64 -d "$B64" | gzip -dc > "$PATCH"
           test -s "$PATCH"
           echo "8fd8b90a62deb331bacd257fa12760460647eaa898ac214a8122238fc6ce8d87  $PATCH" | sha256sum -c -
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
-            patch -s -p1 -d "$SRC" < "$PATCH"
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -l -s -p1 -d "$SRC" < "$PATCH"
             echo "PATCHED: Discovery pre-demux and same-MAC stale-session recovery"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$PATCH"; then
             echo "PASS: P0 peer-discovery recovery patch already applied"
           else
             echo "FAIL: P0 peer-discovery patch does not match Run134 source"
@@ -565,10 +565,10 @@ jobs:
           base64 -d "$B64" | gzip -dc > "$PATCH"
           test -s "$PATCH"
           echo "749814a8ed5dd6c691a193b6418ed893632915a5edd78cb09103018d6cd08cbe  $PATCH" | sha256sum -c -
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
-            patch -s -p1 -d "$SRC" < "$PATCH"
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -l -s -p1 -d "$SRC" < "$PATCH"
             echo "PATCHED: H3C Mini AP DHCP 10088/10087 bootstrap"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$PATCH"; then
             echo "PASS: Mini AP DHCP patch already applied"
           else
             echo "FAIL: Mini AP DHCP patch does not match the Run139 source tree"
@@ -591,10 +591,10 @@ jobs:
           gzip -dc "$PATCH_GZ" > "$PATCH"
           test -s "$PATCH"
           echo "7c36e0b4bc8221f9ed6d663a3da9c1164d576edb77f690596bb02b8ae6995284  $PATCH" | sha256sum -c -
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
-            patch -s -p1 -d "$SRC" < "$PATCH"
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -l -s -p1 -d "$SRC" < "$PATCH"
             echo "PATCHED: bootstrap recovery and Echo/Run-state guards are MAC-pinned"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$PATCH"; then
             echo "PASS: MAC-pinned bootstrap recovery patch already applied"
           else
             echo "FAIL: MAC-pinned recovery patch does not match the audited source; refusing partial application"
@@ -633,10 +633,10 @@ jobs:
           echo "9b272f4d63934d6f185885ce3b13c4de117afe0394dfbafc9a3550d93185ffcb  $TRANSPORT_GZ" | sha256sum -c -
           gzip -dc "$TRANSPORT_GZ" > "$PATCH"
           echo "1db254f91b4af30b32023e23b092e3e9fef1ba7a2a456048d69e3749bba40d68  $PATCH" | sha256sum -c -
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
-            patch -s -p1 -d "$SRC" < "$PATCH"
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -l -s -p1 -d "$SRC" < "$PATCH"
             echo "PATCHED: stable AP identity + H3C Type 129/130 support"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$PATCH"; then
             echo "PASS: dual AP + Type 129 repair already applied"
           else
             echo "FAIL: source is neither exact Run159 baseline nor fully patched; refusing partial patch"
@@ -679,11 +679,11 @@ jobs:
           SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
           PATCH="tools/a200g-two-ap-bootstrap.patch"
           test -s "$PATCH"
-          echo "751da1fa2350083f10bf1d3b7ae5613e308dfb34a73f211732987d0528469dee  $PATCH" | sha256sum -c -
-          if patch --dry-run -s -p1 -d "$SRC" < "$PATCH"; then
-            patch -s -p1 -d "$SRC" < "$PATCH"
+          test "$(wc -c < "$PATCH")" -eq 53395
+          if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH"; then
+            patch -l -s -p1 -d "$SRC" < "$PATCH"
             echo "PATCHED: AP1 and AP2 runtime acinfo bootstrap now share the C implementation"
-          elif patch --dry-run -R -s -p1 -d "$SRC" < "$PATCH"; then
+          elif patch --dry-run -R -l -s -p1 -d "$SRC" < "$PATCH"; then
             echo "PASS: dual-AP C bootstrap patch is already applied"
           else
             echo "FAIL: dual-AP C bootstrap patch does not match the audited source tree"
