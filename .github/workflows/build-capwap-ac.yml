@@ -679,7 +679,7 @@ jobs:
           SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
           PATCH="tools/a200g-two-ap-bootstrap.patch"
           test -s "$PATCH"
-          test "$(wc -c < "$PATCH")" -eq 53395
+          test "$(wc -c < "$PATCH")" -eq 54749
           if patch --dry-run -l -s -p1 -d "$SRC" < "$PATCH"; then
             patch -l -s -p1 -d "$SRC" < "$PATCH"
             echo "PATCHED: AP1 and AP2 runtime acinfo bootstrap now share the C implementation"

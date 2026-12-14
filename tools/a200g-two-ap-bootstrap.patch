@@ -777,7 +777,7 @@ diff -ruN capwap-source-head/docs/A200G_BOOTSTRAP_PORT_20261210.md capwap-source
  this patch does not alter its WLAN-slot behavior.
 diff -ruN capwap-source-head/tests/check_a200g_bootstrap_integration.py capwap-source-dual-c/tests/check_a200g_bootstrap_integration.py
 --- capwap-source-head/tests/check_a200g_bootstrap_integration.py	2026-12-14 03:21:20.000000000 +0000
-+++ capwap-source-dual-c/tests/check_a200g_bootstrap_integration.py	2026-12-14 04:38:50.348186715 +0000
++++ capwap-source-dual-c/tests/check_a200g_bootstrap_integration.py	2026-12-14 04:44:16.886197046 +0000
 @@ -33,14 +33,16 @@
      "</A200G_BOOTSTRAP_TELNET_PASSWORD>": "admin",
      "</A200G_BOOTSTRAP_ACINFO>": "1;192.168.122.2;",
@@ -832,7 +832,7 @@ diff -ruN capwap-source-head/tests/check_a200g_bootstrap_integration.py capwap-s
  for forbidden in ("#define A200G_AP_ADDRESS", "#define A200G_TELNET_PORT", "#define A200G_TELNET_PASSWORD", "#define A200G_ACINFO_VALUE"):
      check(forbidden not in module, f"compiled-in target default returned: {forbidden}")
  check("A200GValidateAcinfo" in module and "inet_pton(AF_INET" in module,
-@@ -87,18 +94,22 @@
+@@ -87,23 +94,27 @@
        "missing Echo threshold must trigger after 90 seconds (91st second)")
  check("A200G_ECHO_REARM_TIMEOUT_SECONDS 90" in module,
        "recovery must be re-armed after bounded 90-second Echo wait")
@@ -863,6 +863,12 @@ diff -ruN capwap-source-head/tests/check_a200g_bootstrap_integration.py capwap-s
  check("forceAcinfoCheckAfterTelnetUp = 1" in module,
        "Telnet offline-to-online transition must independently queue an acinfo check")
  check("echoAge <= A200G_ECHO_STALE_SECONDS &&\n                !forceAcinfoCheckAfterTelnetUp" in module,
+       "fresh Echo must not suppress a Telnet-transition acinfo read")
+-check("A200G bootstrap: Telnet returned after outage; checking runtime acinfo" in module,
++check("A200G bootstrap: %s Telnet returned after outage; checking runtime acinfo" in module,
+       "Telnet-return trigger must be observable in the AC log")
+ 
+ # State and heartbeat hooks in the exact Run51 state machine.
 diff -ruN capwap-source-head/tests/test_a200g_bootstrap_telnet.c capwap-source-dual-c/tests/test_a200g_bootstrap_telnet.c
 --- capwap-source-head/tests/test_a200g_bootstrap_telnet.c	2026-12-14 03:21:12.000000000 +0000
 +++ capwap-source-dual-c/tests/test_a200g_bootstrap_telnet.c	2026-12-14 04:39:25.884712720 +0000
@@ -991,13 +997,13 @@ diff -ruN capwap-source-head/tests/test_a200g_bootstrap_telnet.c capwap-source-d
          return 45;
      }
 @@ -380,19 +390,23 @@
-     if (A200GValidateAcinfo("0;")) return 64;
-     if (A200GValidateAcinfo("1;not-an-ip;")) return 65;
+     if (A200GValidateAcinfo("0;")) return 64;     if (A200GValidateAcinfo("1;not-an-ip;")) return 65;
      if (A200GValidateAcinfo("1;192.168.122.2;extra")) return 66;
 -    if (A200GBootstrapConfigure("127.0.0.1", "10:19:65:20:3d:4f", 23, "admin", "1;$(id);"))
 +    if (A200GBootstrapConfigure("127.0.0.1", "10:19:65:20:3d:4f",
 +                                 "127.0.0.2", "10:19:65:1f:f1:b0",
-+                                 23, "admin", "1;$(id);"))         return 67;
++                                 23, "admin", "1;$(id);"))
+         return 67;
 -    if (A200GBootstrapConfigure("127.0.0.1", "01:00:5e:00:00:01", 23, "admin",
 -                                "1;192.168.122.2;"))
 +    if (A200GBootstrapConfigure("127.0.0.1", "01:00:5e:00:00:01",
@@ -1119,3 +1125,15 @@ diff -ruN capwap-source-head/tests/test_a200g_bootstrap_telnet.c capwap-source-d
 +    puts("PASS: correct-value no-write; missing/wrong-value set and readback; fresh-Echo write guard; bounded Echo re-arm (worker performs a second verified write after no Echo); Run-state write guard; config and UDP/5246 validation; binary-safe Telnet buffer matching; split-IAC Telnet/login for AP1 and AP2; worker shutdown; MAC-pinned target session/Echo and fail-closed ARP guard");
      return 0;
  }
+diff -ruN capwap-source-head/tools/check_a200g_mini_ap_dhcp.py capwap-source-dual-c/tools/check_a200g_mini_ap_dhcp.py
+--- capwap-source-head/tools/check_a200g_mini_ap_dhcp.py	2026-12-14 03:21:12.000000000 +0000
++++ capwap-source-dual-c/tools/check_a200g_mini_ap_dhcp.py	2026-12-14 04:44:09.315597266 +0000
+@@ -72,7 +72,7 @@
+     raise SystemExit("FAIL: Mini AP DHCP handler must run before CAPWAP socket demux")
+ if "CWManageIncomingPacket" in network[handle_pos:demux_pos]:
+     raise SystemExit("FAIL: DHCP datagrams must never enter CAPWAP state handling")
+-if "A200GMiniApDhcpConfigure" not in config_src or "gConfigValuesCount = 27" not in config_src:
++if "A200GMiniApDhcpConfigure" not in config_src or "gConfigValuesCount = 30" not in config_src:
+     raise SystemExit("FAIL: config parser is not wired to Mini AP DHCP settings")
+ if "A200GMiniApDhcp.o" not in makefile:
+     raise SystemExit("FAIL: Mini AP DHCP implementation object is absent from AC build")
