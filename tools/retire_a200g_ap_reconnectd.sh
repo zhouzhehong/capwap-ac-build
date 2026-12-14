@@ -1,7 +1,14 @@
 #!/bin/sh
-# Retire the legacy standalone Rust AP2 helper only after the dual-AP C AC
-# has been installed, restarted, and its in-process bootstrap has been checked.
+# Two-stage retirement of the legacy standalone Rust AP2 helper.
+# Run "stop" before starting the dual-AP C AC; run "purge" only after the
+# C AC has been restarted and both APs have been verified.
 set -eu
+
+ACTION=${1:-}
+case "$ACTION" in
+    stop|purge) ;;
+    *) echo "usage: $0 stop|purge" >&2; exit 2 ;;
+esac
 
 ROOTFS=${ROOTFS:-/}
 case "$ROOTFS" in
@@ -21,7 +28,6 @@ if [ "$ROOTFS" = "/" ] && [ "$(id -u)" -ne 0 ]; then
 fi
 
 # Stop and disable through the exact legacy procd init script, if installed.
-# Do not guess at process names, wrappers, or alternative service paths.
 if [ -e "$INIT" ]; then
     if [ ! -x "$INIT" ]; then
         echo "ERROR: legacy helper init script exists but is not executable: $INIT" >&2
@@ -31,24 +37,28 @@ if [ -e "$INIT" ]; then
     "$INIT" disable || { echo "ERROR: failed to disable $NAME; keeping its files" >&2; exit 1; }
 fi
 
-# BusyBox/OpenWrt normally provides pidof. Require a process check before
-# deleting the executable so a failed procd stop cannot leave a live helper.
+# Require a process check before treating stop as successful or deleting files.
 if ! command -v pidof >/dev/null 2>&1; then
     echo "ERROR: pidof is unavailable; cannot verify that $NAME has stopped" >&2
     exit 1
 fi
 if pidof "$NAME" >/dev/null 2>&1; then
-    echo "ERROR: $NAME is still running after stop; keeping its executable/config" >&2
+    echo "ERROR: $NAME is still running; keeping its executable/config" >&2
     exit 1
 fi
 
-# Remove only the known enablement links and exact Rust helper files.
+# Remove only the known service enablement links.
 for link in "$RC_DIR"/S??a200g-ap-reconnectd "$RC_DIR"/K??a200g-ap-reconnectd; do
     [ -L "$link" ] && rm -f "$link"
 done
-rm -f "$INIT" "$BIN" "$CONF"
 
-# Verify the old service cannot be auto-started and its executable/config are gone.
+if [ "$ACTION" = "stop" ]; then
+    echo "OK: legacy Rust AP reconnect daemon stopped and disabled; files kept for rollback."
+    exit 0
+fi
+
+# Purge only after the dual-AP C AC has been tested by the operator.
+rm -f "$INIT" "$BIN" "$CONF"
 for link in "$RC_DIR"/S??a200g-ap-reconnectd "$RC_DIR"/K??a200g-ap-reconnectd; do
     [ ! -L "$link" ] || { echo "ERROR: legacy service enablement link remains: $link" >&2; exit 1; }
 done

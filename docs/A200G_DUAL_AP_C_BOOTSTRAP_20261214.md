@@ -33,7 +33,11 @@ The separate a200g-ap-reconnectd Rust daemon and its dedicated build/test workfl
 
 ## Retiring the old on-device Rust service
 
-Removing the Rust source/build workflow from this branch does not by itself uninstall a Rust daemon that was already installed on an AC. After installing and restarting the new dual-AP C AC, first verify that both APs are being handled by the C process. Only then run `tools/retire_a200g_ap_reconnectd.sh` as root on the AC.
+Removing the Rust source/build workflow from this branch does not by itself uninstall a Rust daemon that was already installed on an AC. Use the script in two stages so the old Rust helper never races the new C bootstrap:
+
+1. After installing the new C binary but **before starting/restarting the new C AC**, run `sh tools/retire_a200g_ap_reconnectd.sh stop` as root. This stops and disables the legacy service and removes its rc.d enablement links, but deliberately keeps the executable, configuration, and init script for rollback.
+2. Start/restart the new C AC and verify both APs independently reach CAPWAP Run/Echo, including after AP and AC restarts.
+3. Only after that verification, run `sh tools/retire_a200g_ap_reconnectd.sh purge` as root to remove the old helper's files.
 
 The script targets only the legacy paths established by the former helper's init script and install instructions:
 
@@ -41,4 +45,4 @@ The script targets only the legacy paths established by the former helper's init
 - `/usr/sbin/a200g-ap-reconnectd`;
 - `/etc/a200g-ap-reconnectd.conf`.
 
-It stops and disables the exact service, requires `pidof` to verify the process is gone, then removes those files. If the service cannot be stopped, is still running, or process verification is unavailable, it fails closed and keeps the daemon executable/configuration. The script is deliberately separate from the AC startup migration so it cannot silently remove AP2's fallback before the new C AC has been verified.
+Both modes require `pidof` to verify the process is gone. If the service cannot be stopped, is still running, or process verification is unavailable, the script fails closed and preserves the executable/configuration.

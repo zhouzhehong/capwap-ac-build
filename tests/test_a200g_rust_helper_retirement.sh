@@ -29,20 +29,30 @@ SERVICE
 GOOD="$TMP/good"
 make_fixture "$GOOD"
 export PATH="$TMP/bin:$PATH" SERVICE_LOG="$TMP/service.log" ROOTFS="$GOOD"
-sh "$RETIRE" > "$TMP/good.out"
+sh "$RETIRE" stop > "$TMP/stop.out"
 grep -qx stop "$TMP/service.log"
 grep -qx disable "$TMP/service.log"
+[ -e "$GOOD/etc/init.d/a200g-ap-reconnectd" ]
+[ -e "$GOOD/usr/sbin/a200g-ap-reconnectd" ]
+[ -e "$GOOD/etc/a200g-ap-reconnectd.conf" ]
+[ ! -L "$GOOD/etc/rc.d/S96a200g-ap-reconnectd" ]
+[ ! -L "$GOOD/etc/rc.d/K10a200g-ap-reconnectd" ]
+grep -q 'files kept for rollback' "$TMP/stop.out"
+
+# After the C AC has been checked, purge removes the stopped helper's files.
+: > "$SERVICE_LOG"
+sh "$RETIRE" purge > "$TMP/purge.out"
+grep -qx stop "$SERVICE_LOG"
+grep -qx disable "$SERVICE_LOG"
 [ ! -e "$GOOD/etc/init.d/a200g-ap-reconnectd" ]
 [ ! -e "$GOOD/usr/sbin/a200g-ap-reconnectd" ]
 [ ! -e "$GOOD/etc/a200g-ap-reconnectd.conf" ]
-[ ! -L "$GOOD/etc/rc.d/S96a200g-ap-reconnectd" ]
-[ ! -L "$GOOD/etc/rc.d/K10a200g-ap-reconnectd" ]
-grep -q 'stopped, disabled, and removed' "$TMP/good.out"
+grep -q 'stopped, disabled, and removed' "$TMP/purge.out"
 
 ACTIVE="$TMP/active"
 make_fixture "$ACTIVE"
 : > "$SERVICE_LOG"
-if ROOTFS="$ACTIVE" PIDOF_ACTIVE=1 sh "$RETIRE" > "$TMP/active.out" 2>&1; then
+if ROOTFS="$ACTIVE" PIDOF_ACTIVE=1 sh "$RETIRE" purge > "$TMP/active.out" 2>&1; then
     echo 'FAIL: retirement accepted a still-running legacy daemon' >&2
     exit 1
 fi
@@ -52,7 +62,7 @@ grep -q 'still running' "$TMP/active.out"
 
 NO_PIDOF="$TMP/no-pidof"
 make_fixture "$NO_PIDOF"
-if ROOTFS="$NO_PIDOF" PATH="$TMP/empty" /bin/sh "$RETIRE" > "$TMP/no-pidof.out" 2>&1; then
+if ROOTFS="$NO_PIDOF" PATH="$TMP/empty" /bin/sh "$RETIRE" purge > "$TMP/no-pidof.out" 2>&1; then
     echo 'FAIL: retirement proceeded without pidof verification' >&2
     exit 1
 fi
@@ -60,4 +70,4 @@ fi
 grep -q 'pidof is unavailable' "$TMP/no-pidof.out"
 
 sh -n "$RETIRE"
-echo 'PASS: legacy Rust service stop/disable/removal; active-process and missing-pidof fail-closed guards'
+echo 'PASS: two-stage legacy Rust helper stop/disable/purge; active-process and missing-pidof fail-closed guards'
