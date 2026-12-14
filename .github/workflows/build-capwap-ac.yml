@@ -648,6 +648,21 @@ jobs:
           python3 "$SRC/tools/check_a200g_integration.py"
           echo "PASS: peer identity and Type 129 parser/response guards"
           
+      - name: apply-a200g-final-mac-only-session-identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          python3 tools/apply_a200g_mac_only_peer_identity.py "$SRC"
+          bash "$SRC/tests/run_a200g_peer_l2.sh"
+          python3 "$SRC/tools/check_a200g_integration.py"
+          grep -Fq 'return memcmp(a->mac, b->mac, sizeof(a->mac)) == 0;' "$SRC/A200GPeerL2.c"
+          if grep -Eq 'a->(ifindex|vlan_id|remote_ipv4)[[:space:]]*==' "$SRC/A200GPeerL2.c"; then
+            echo "FAIL: transport metadata still participates in AP session identity"
+            exit 1
+          fi
+          echo "PASS: final AP session identity is fixed hardware MAC only; WLAN protocol path remains unchanged"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
