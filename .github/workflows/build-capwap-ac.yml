@@ -659,6 +659,19 @@ jobs:
           grep -Fq 'return memcmp(a->mac, b->mac, sizeof(a->mac)) == 0;' "$SRC/A200GPeerL2.c"
           echo "PASS: final AP session identity comparator is fixed hardware MAC only; transport helpers remain unchanged"
 
+      - name: apply-a200g-strict-mac-only-fail-closed-repairs
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/$CAPWAP_ARCHIVE_SOURCE"
+          python3 tools/apply_a200g_strict_mac_fixes.py "$SRC"
+          bash "$SRC/tests/run_a200g_peer_l2.sh"
+          bash "$SRC/tests/run_a200g_rtk_peer_gate.sh"
+          python3 "$SRC/tools/check_a200g_type129_integration.py"
+          python3 tools/check_a200g_strict_mac_identity.py "$SRC"
+          python3 "$SRC/tools/check_a200g_integration.py"
+          echo "PASS: fail-closed L2 identity, teardown race, and MAC-only Type 65009 guards"
+
       - name: audit-configure-heap-fix-and-regressions
         shell: bash
         run: |
