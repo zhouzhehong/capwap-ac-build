@@ -23,8 +23,8 @@ const DEBUG_SHELL_COMMAND: &str = "debugshell";
 const GET_ACINFO_COMMAND: &str = "cm get_val 254 acinfo";
 const SET_ACINFO_COMMAND: &str = "cm set_val 254 acinfo \"1;192.168.122.2;\"";
 const AP_DEVICES: [(&str, &str); 2] = [
-    ("ap1", "10:19:65:1f:f1:80"),
-    ("ap2", "10:19:65:20:3d:4f"),
+    ("ap1", "10:19:65:20:3d:4f"),
+    ("ap2", "10:19:65:1f:f1:b0"),
 ];
 
 #[derive(Clone, Debug)]
@@ -635,9 +635,9 @@ mod tests {
     fn only_the_two_user_confirmed_macs_are_watched() {
         let targets = target_macs();
         assert_eq!(targets.len(), 2);
-        assert!(targets.contains("10:19:65:1f:f1:80"));
+        assert!(targets.contains("10:19:65:1f:f1:b0"));
         assert!(targets.contains("10:19:65:20:3d:4f"));
-        assert!(!targets.contains("10:19:65:1f:f1:b0"));
+        assert!(!targets.contains("10:19:65:1f:f1:80"));
     }
 
     #[test]
@@ -646,17 +646,17 @@ mod tests {
         let text = "10:19:65:1f:f1:80 dev lan1 master br-lan\n10:19:65:1f:f1:b0 dev lan2 master br-lan\n10:19:65:20:3d:4f dev lan3 master br-lan\n";
         let found = parse_fdb_macs(text, &targets);
         assert_eq!(found.len(), 2);
-        assert!(found.contains("10:19:65:1f:f1:80"));
+        assert!(found.contains("10:19:65:1f:f1:b0"));
         assert!(found.contains("10:19:65:20:3d:4f"));
     }
 
     #[test]
     fn arp_parser_maps_only_target_macs_without_subnet_scanning() {
         let targets = target_macs();
-        let text = "IP address HW type Flags HW address Mask Device\n192.168.122.11 0x1 0x2 10:19:65:1f:f1:80 * br-lan\n192.168.122.12 0x1 0x2 10:19:65:20:3d:4f * br-lan\n192.168.122.13 0x1 0x2 aa:bb:cc:dd:ee:ff * br-lan\n192.168.122.14 0x1 0x0 10:19:65:1f:f1:80 * br-lan\n";
+        let text = "IP address HW type Flags HW address Mask Device\n192.168.122.11 0x1 0x2 10:19:65:1f:f1:b0 * br-lan\n192.168.122.12 0x1 0x2 10:19:65:20:3d:4f * br-lan\n192.168.122.13 0x1 0x2 aa:bb:cc:dd:ee:ff * br-lan\n192.168.122.14 0x1 0x0 10:19:65:1f:f1:80 * br-lan\n";
         let arp = parse_arp_by_target_mac(text, &targets);
         assert_eq!(arp.len(), 2);
-        assert_eq!(arp.get("10:19:65:1f:f1:80").unwrap(), &vec![Ipv4Addr::new(192, 168, 122, 11)]);
+        assert_eq!(arp.get("10:19:65:1f:f1:b0").unwrap(), &vec![Ipv4Addr::new(192, 168, 122, 11)]);
         assert_eq!(arp.get("10:19:65:20:3d:4f").unwrap(), &vec![Ipv4Addr::new(192, 168, 122, 12)]);
     }
 
