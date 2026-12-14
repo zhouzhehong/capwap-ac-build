@@ -21,7 +21,8 @@ def main() -> None:
     root = Path(sys.argv[1]).resolve()
     required = ["ACMainLoop.c", "ACConfigFile.c", "CWNetwork.c", "A200GPeerL2.c",
         "A200GPeerL2.h", "A200GRtkPeerGate.c", "A200GRtkPeerGate.h",
-        "ACRtkVendor.c", "config.ac", "tests/test_a200g_rtk_peer_gate.c"]
+        "ACRtkVendor.c", "config.ac", "tests/test_a200g_rtk_peer_gate.c",
+                "tests/check_a200g_bootstrap_integration.py"]
     missing = [name for name in required if not (root / name).is_file()]
     if missing:
         raise SystemExit("FAIL: missing source files: " + ", ".join(missing))
@@ -173,6 +174,11 @@ def main() -> None:
         '    puts("PASS: Type 65009 per-MAC/VLAN peer gate, legacy IPv4 fallback, capacity fail-closed");',
         '    puts("PASS: Type 65009 MAC-only peer gate, legacy IPv4 fallback, capacity fail-closed");',
         "Type 65009 test label")
+
+    edit(root, "tests/check_a200g_bootstrap_integration.py",
+         'check("gConfigValuesCount = 27;" in config, "config parser count must include five bootstrap fields and seven Mini AP DHCP fields")',
+         """check("gConfigValuesCount = 28;" in config and "A200G_REQUIRE_L2_PEER" in config, "config parser count includes bootstrap, Mini AP DHCP, and strict L2 peer flag")""",
+         "bootstrap integration count includes strict L2 setting")
 
     edit(root, "tools/check_a200g_type129_integration.py",
         'require("a->ifindex == b->ifindex" in body and "a->vlan_id == b->vlan_id" in body and "memcmp(a->mac, b->mac" in body,\n        "physical AP identity is interface + VLAN + MAC")',
