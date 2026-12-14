@@ -105,11 +105,11 @@ fn = re.search(r"A200GPeerIdentityEqual[ \t\n]*\([^)]*\)[ \t\n]*\{(?P<body>.*?)\
 if not fn:
     raise SystemExit("FAIL: peer identity comparator disappeared after patch")
 mac_ret = re.search(
-    r"return[ \\t\\n]+([^;]*memcmp\\s*\\([^;]+);",
+    r"return[ \t\n]+([^;]*memcmp\s*\([^;]+);",
     fn.group("body"),
     re.S,
 )
-if not mac_ret or "memcmp(a->mac, b->mac, sizeof(a->mac)) == 0" not in re.sub(r"\\s+", " ", mac_ret.group(1)):
+if not mac_ret or "memcmp(a->mac, b->mac, sizeof(a->mac)) == 0" not in re.sub(r"\s+", " ", mac_ret.group(1)):
     raise SystemExit("FAIL: final peer identity comparison is not hardware MAC-only")
 if any(token in fn.group("body") for token in ("ifindex", "vlan_id", "remote_ipv4", "sin_addr", "source_port")):
     raise SystemExit("FAIL: transport field remains in the peer identity function")
