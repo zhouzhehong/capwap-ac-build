@@ -111,14 +111,14 @@ Telnet restricted to the AP management LAN; Telnet is plaintext.
 
 ## Staging acceptance
 
-1. Verify `bridge fdb show` displays each target MAC when that AP is connected.
-2. Verify `/proc/net/arp` maps that same MAC to the AP's current management IPv4.
+1. Verify `bridge fdb show` displays AP 2's MAC when AP 2 is connected.
+2. Verify `/proc/net/arp` maps AP 2's MAC to AP 2's current management IPv4.
 3. Verify TCP/23 becomes reachable after the AP finishes booting.
 4. With AP runtime OID 254 empty, start this helper and confirm a single
    `cm set_val 254 acinfo "1;192.168.122.2;"` plus successful read-back.
 5. With OID 254 already correct, restart the helper and confirm no `set_val`.
-6. Power-cycle each AP separately; confirm only that AP is handled, the other
-   AP's CAPWAP session is unaffected, and the AC PID never changes.
+6. Power-cycle AP 2; confirm Rust handles only AP 2, AP 1 remains owned by the
+   C bootstrap worker, and the AC PID never changes.
 7. Confirm AC log/PCAP shows Discovery -> Join -> Configure after the command.
 8. Confirm no OID 0 write and no `cm save` in the Telnet session/log.
 
