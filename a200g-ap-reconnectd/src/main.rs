@@ -727,7 +727,7 @@ mod tests {
         fs::write(
             &path,
             format!(
-                "IP address HW type Flags HW address Mask Device\\n127.0.0.1 0x1 0x2 {} * lo\\n",
+                "IP address HW type Flags HW address Mask Device\n127.0.0.1 0x1 0x2 {} * lo\n",
                 AP_DEVICES[0].1
             ),
         )
@@ -759,7 +759,7 @@ mod tests {
         ));
         fs::write(
             &path,
-            "IP address HW type Flags HW address Mask Device\\n127.0.0.1 0x1 0x2 10:19:65:20:3d:4f * lo\\n",
+            "IP address HW type Flags HW address Mask Device\n127.0.0.1 0x1 0x2 10:19:65:20:3d:4f * lo\n",
         )
         .unwrap();
         let cfg = Config { telnet_port: port, arp_table: path.clone(), ..Config::default() };
