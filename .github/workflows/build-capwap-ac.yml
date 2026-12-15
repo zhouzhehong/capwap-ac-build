@@ -34,7 +34,7 @@ jobs:
           path: openCAPWAP-master
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: 49204676713
+          run-id: 49216481173
 
       - name: apply-dual-ap-c-bootstrap-and-run-regressions
         shell: bash
@@ -42,11 +42,17 @@ jobs:
           set -euo pipefail
           SRC="$GITHUB_WORKSPACE/openCAPWAP-master"
           PATCH="$GITHUB_WORKSPACE/tools/a200g-two-ap-bootstrap.patch"
+          MULTI_DHCP_PATCH_B64="$GITHUB_WORKSPACE/tools/a200g-multitarget-dhcp-control-ip.patch.gz.b64"
+          MULTI_DHCP_PATCH="$RUNNER_TEMP/a200g-multitarget-dhcp-control-ip.patch"
           echo "SOURCE_DIR=$SRC"
           echo "PATCH_FILE=$PATCH"
           ls -la "$SRC" | sed -n '1,35p'
           find "$SRC" -maxdepth 2 -type f \( -name A200GBootstrap.c -o -name Makefile -o -name config.ac \) -print
           ls -l "$PATCH" || true
+          test -s "$MULTI_DHCP_PATCH_B64"
+          base64 -d "$MULTI_DHCP_PATCH_B64" | gzip -dc > "$MULTI_DHCP_PATCH"
+          test -s "$MULTI_DHCP_PATCH"
+          sha256sum "$MULTI_DHCP_PATCH"
           wc -c "$PATCH" || true
           sha256sum "$PATCH" || true
           test -s "$SRC/A200GBootstrap.c"
@@ -69,6 +75,23 @@ jobs:
             exit 1
           fi
 
+          echo "===== apply multi-AP Mini DHCP and persistent control IP ====="
+          if patch --dry-run -p1 -d "$SRC" < "$MULTI_DHCP_PATCH"; then
+            patch -p1 -d "$SRC" < "$MULTI_DHCP_PATCH"
+            echo "PATCHED: MAC-to-IPv4 DHCP reservations and persistent control-IP startup gate"
+          elif patch --dry-run -R -p1 -d "$SRC" < "$MULTI_DHCP_PATCH"; then
+            echo "PASS: multi-AP DHCP/control-IP patch already present"
+          else
+            echo "FAIL: multi-AP DHCP/control-IP patch does not match the pinned source"
+            exit 1
+          fi
+
+          chmod 755 "$SRC/tools/configure_a200g_capwap122_alias.sh" "$SRC/files/etc/hotplug.d/iface/95-capwap-ac-control-ip" "$SRC/tools/install_capwap_ac_binary.sh"
+          echo "===== apply fail-closed AC startup guard correction ====="
+          GUARD_PATCH="$GITHUB_WORKSPACE/tools/a200g-control-ip-startup-guard.patch"
+          patch --dry-run -p1 -d "$SRC" < "$GUARD_PATCH"
+          patch -p1 -d "$SRC" < "$GUARD_PATCH"
+
           grep -Fq '</A200G_BOOTSTRAP_AP_ADDRESS> 192.168.122.1' "$SRC/config.ac"
           grep -Fq '</A200G_BOOTSTRAP_AP_MAC> 10:19:65:20:3d:4f' "$SRC/config.ac"
           grep -Fq '</A200G_BOOTSTRAP_AP2_ADDRESS> 192.168.122.245' "$SRC/config.ac"
@@ -79,6 +102,9 @@ jobs:
           python3 tests/check_a200g_bootstrap_integration.py
           bash tests/run_a200g_bootstrap_telnet.sh
           python3 tools/check_a200g_mini_ap_dhcp.py
+          bash tests/run_a200g_mini_ap_dhcp.sh
+          bash tests/test_a200g_capwap122_alias.sh
+          sh -n files/etc/hotplug.d/iface/95-capwap-ac-control-ip
           python3 tools/check_a200g_integration.py
           python3 tests/check_a200g_run_entry_wlan.py
           python3 tools/check_a200g_rtk_batch_layout.py
