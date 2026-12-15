@@ -87,6 +87,10 @@ jobs:
           fi
 
           chmod 755 "$SRC/tools/configure_a200g_capwap122_alias.sh" "$SRC/files/etc/hotplug.d/iface/95-capwap-ac-control-ip" "$SRC/tools/install_capwap_ac_binary.sh"
+          echo "===== apply fail-closed AC startup guard correction ====="
+          GUARD_PATCH="$GITHUB_WORKSPACE/tools/a200g-control-ip-startup-guard.patch"
+          patch --dry-run -p1 -d "$SRC" < "$GUARD_PATCH"
+          patch -p1 -d "$SRC" < "$GUARD_PATCH"
 
           grep -Fq '</A200G_BOOTSTRAP_AP_ADDRESS> 192.168.122.1' "$SRC/config.ac"
           grep -Fq '</A200G_BOOTSTRAP_AP_MAC> 10:19:65:20:3d:4f' "$SRC/config.ac"
